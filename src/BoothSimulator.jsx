@@ -1509,6 +1509,11 @@ const KO = {
   "blue": "블루",
   "TV": "TV",
   "Hanger bars": "행거봉 수",
+  "Corner join": "코너 연결",
+  "Left": "왼쪽",
+  "Right": "오른쪽",
+  "Back": "뒤",
+  "Joined to the unit on that side with corner brackets: no posts there.": "그쪽 유닛에 코너연결브라켓으로 연결합니다. 그쪽 기둥은 없습니다.",
   "Drawers": "서랍 단수",
   "Choose an item for each spot, left to right. Level 1 is the lowest.": "칸마다 놓을 물건을 고르세요. 왼쪽부터 순서대로이고, 1번이 가장 아랫단입니다.",
   "Reset to auto": "자동으로 되돌리기",
@@ -2480,6 +2485,50 @@ function addSPJointSleeve(group, ex, ez, sx, sz, y, mat) {
   hhAdd(group, hem, mat, ex + sx * (off - hemR), y, ez - sz * (leg - off));
 }
 
+/* Corner join (홈던트하우스 코너연결브라켓, from the part CAD).
+   A unit joined to a neighbour has no posts on the joined side. At every
+   level a small bracket hangs on the neighbour's beam there and carries
+   this unit's beams, as the two posts would have: a 60.5 mm tall piece of
+   folded sheet with a 40 mm and a 32 mm slotted face at a right angle and
+   a 28 x 15 mm tab on top. ERP corner sets (HHUH81) have six posts and
+   one left and one right bracket per level for the same reason.
+   p.cornerJoin = 'back' | 'left' | 'right' names the joined side.      */
+const cornerSkips = (p, sx, sz) => {
+  const j = p && p.cornerJoin;
+  return (j === 'back' && sz < 0) || (j === 'left' && sx < 0) || (j === 'right' && sx > 0);
+};
+function addHHCornerBrackets(group, w, d, frameMat) {
+  const hh = frameMat.userData.hh;
+  const p = hh && hh.product;
+  if (!p || !p.cornerJoin) return;
+  const BH = 0.0605,
+    TH = 0.0016;
+  const alongZ = p.cornerJoin === 'back'; // joined side runs along x; the tab reaches out in z
+  const lv = hhResolveLevels(p, p.tier);
+  const plateX = (len) => new THREE.BoxGeometry(len, BH, TH);
+  const plateZ = (len) => new THREE.BoxGeometry(TH, BH, len);
+  const tab = alongZ ? new THREE.BoxGeometry(0.028, TH, 0.015) : new THREE.BoxGeometry(0.015, TH, 0.028);
+  [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+  ].forEach(([sx, sz]) => {
+    if (!cornerSkips(p, sx, sz)) return;
+    const ex = sx * (w / 2),
+      ez = sz * (d / 2);
+    lv.forEach((l) => {
+      const top = l.h * MM_TO_M - (l.style === 'basket' ? 0 : 0.009);
+      const yc = top - BH / 2;
+      // the longer face lies along the joined side
+      hhAdd(group, plateX(alongZ ? 0.04 : 0.032), frameMat, ex - sx * (alongZ ? 0.02 : 0.016), yc, ez - sz * (TH / 2));
+      hhAdd(group, plateZ(alongZ ? 0.032 : 0.04), frameMat, ex - sx * (TH / 2), yc, ez - sz * (alongZ ? 0.016 : 0.02));
+      // tab resting on the neighbour's beam
+      if (alongZ) hhAdd(group, tab, frameMat, ex - sx * 0.014, top + TH / 2, ez + sz * 0.0075);
+      else hhAdd(group, tab, frameMat, ex + sx * 0.0075, top + TH / 2, ez - sz * 0.014);
+    });
+  });
+}
 function addHHPosts(group, w, d, h, frameMat) {
   const S = specOf(frameMat);
   if (S.kind === 'sp') return addSPPosts(group, w, d, h, frameMat);
@@ -2528,6 +2577,7 @@ function addHHPosts(group, w, d, h, frameMat) {
     [-1, 1],
     [1, 1],
   ].forEach(([sx, sz]) => {
+    if (cornerSkips(frameMat.userData.hh.product, sx, sz)) return; // joined side: brackets, no posts
     const ex = sx * (w / 2), // outer corner
       ez = sz * (d / 2);
     // outer skin: smooth, no holes
@@ -2556,6 +2606,7 @@ function addHHPosts(group, w, d, h, frameMat) {
       });
     });
   });
+  addHHCornerBrackets(group, w, d, frameMat);
 }
 
 function addHHFeet(group, w, d, footMat) {
@@ -2575,6 +2626,7 @@ function addHHFeet(group, w, d, footMat) {
     [-1, 1],
     [1, 1],
   ].forEach(([sx, sz]) => {
+    if (cornerSkips(footMat.userData.hh && footMat.userData.hh.product, sx, sz)) return;
     const ex = sx * (w / 2),
       ez = sz * (d / 2);
     hhAdd(group, gx, footMat, ex - sx * (F / 2), fh / 2 - FRAME_LIFT, ez - sz * (T / 2));
@@ -6984,7 +7036,7 @@ function BoothSimulator() {
         Array.isArray(p.levels)
           ? p.levels.map((l) => `${l.h}${l.style}`).join('.')
           : ''
-      }-${p.hangers || ''}-${p.staffName || ''}|${p.staffSay ?? ''}|${p.staffGlasses ? 'G' : ''}${p.staffHair || ''}${p.staffShirt || ''}-${
+      }-${p.hangers || ''}-${p.cornerJoin || ''}-${p.staffName || ''}|${p.staffSay ?? ''}|${p.staffGlasses ? 'G' : ''}${p.staffHair || ''}${p.staffShirt || ''}-${
         p.showItems
           ? `items${propsReady ? 'R' : ''}${JSON.stringify(p.itemPicks || '')}${p.baseItem || ''}`
           : ''
@@ -8755,6 +8807,33 @@ function PropertyPanel({
                   {n}
                 </button>
               ))}
+            </div>
+          </Field>
+        )}
+        {isLevelProduct(tpl) && specOfProduct(product) === HH && (tpl.type === 'garment' || tpl.type === 'shelf') && (
+          <Field label={tr('Corner join')}>
+            <div className="flex gap-1.5">
+              {[
+                ['', 'None'],
+                ['back', 'Back'],
+                ['left', 'Left'],
+                ['right', 'Right'],
+              ].map(([v, label]) => (
+                <button
+                  key={v}
+                  onClick={() => update({ cornerJoin: v || undefined })}
+                  className={`flex-1 text-xs py-1.5 rounded border transition ${
+                    (product.cornerJoin || '') === v
+                      ? 'border-gray-900 bg-gray-900 text-white'
+                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  {tr(label)}
+                </button>
+              ))}
+            </div>
+            <div className="text-[11px] text-gray-500 mt-1 leading-snug">
+              {tr('Joined to the unit on that side with corner brackets: no posts there.')}
             </div>
           </Field>
         )}
