@@ -929,11 +929,94 @@ const WHITE_SIDE = 0xf2f2f0;
 const WARNING_REASON_TEXT = {
   overlap: 'Overlapping with another product',
   out_of_bounds: 'Outside booth boundary',
+  door_swing: 'In the way of the door',
 };
 const WARNING_REASON_SHORT = {
   overlap: 'Overlap',
   out_of_bounds: 'Outside booth',
+  door_swing: 'Door',
 };
+
+/* ----- room mode -----
+   booth.style 'room' draws a customer's room instead of a show booth:
+   three full walls, a low front wall with a door opening, no logo.
+   Products are checked with their real outside size (frames are wider
+   than the size name), against the walls, each other and the door swing.
+   booth.door = { offset, width, hinge, swing } in mm; offset is measured
+   from the left wall to the left edge of the opening.                   */
+const DEFAULT_DOOR = { offset: 600, width: 750, hinge: 'left', swing: 'in' };
+const isRoom = (booth) => booth && booth.style === 'room';
+const roomDoor = (booth) => (isRoom(booth) ? { ...DEFAULT_DOOR, ...(booth.door || {}) } : null);
+// half footprint in metres, turned with the product; real outside size in a room
+function footHalf(p, outer) {
+  let w = p.width,
+    d = p.depth;
+  if (outer && /^(hh|sp|lr)_/.test(p.productId || '')) {
+    const o = hhOuterSize(p);
+    w = o.width;
+    d = o.depth;
+  }
+  const turned = Math.round((p.rotation || 0) / 90) % 2 !== 0;
+  return { hw: ((turned ? d : w) * MM_TO_M) / 2, hd: ((turned ? w : d) * MM_TO_M) / 2 };
+}
+// door geometry in scene metres: hinge point, leaf length, side the leaf opens to
+function doorGeom(booth) {
+  const door = roomDoor(booth);
+  if (!door) return null;
+  const w = booth.width * MM_TO_M,
+    d = booth.depth * MM_TO_M;
+  const r = door.width * MM_TO_M;
+  const x0 = -w / 2 + door.offset * MM_TO_M;
+  const left = door.hinge !== 'right';
+  return { x0, x1: x0 + r, r, hx: left ? x0 : x0 + r, dir: left ? 1 : -1, z: d / 2, inward: door.swing !== 'out' };
+}
+// does a product stand inside the quarter circle the door sweeps?
+function inDoorSwing(p, g) {
+  if (!g || !g.inward) return false;
+  const { hw, hd } = footHalf(p, true);
+  const qx0 = g.dir > 0 ? g.hx : g.hx - g.r,
+    qx1 = g.dir > 0 ? g.hx + g.r : g.hx;
+  const x0 = Math.max(p.position.x - hw, qx0),
+    x1 = Math.min(p.position.x + hw, qx1);
+  const z0 = Math.max(p.position.z - hd, g.z - g.r),
+    z1 = Math.min(p.position.z + hd, g.z);
+  if (x0 >= x1 || z0 >= z1) return false;
+  const cx = Math.max(x0, Math.min(x1, g.hx)),
+    cz = Math.max(z0, Math.min(z1, g.z));
+  return Math.hypot(cx - g.hx, cz - g.z) < g.r - 0.002;
+}
+/* Numbers a salesperson checks before quoting a room: how much of the
+   back wall the units take, and how close the open door comes to them. */
+function roomCheck(booth, products) {
+  if (!isRoom(booth)) return null;
+  const d = booth.depth * MM_TO_M;
+  let used = 0,
+    n = 0;
+  products.forEach((p) => {
+    const { hw, hd } = footHalf(p, true);
+    if (p.position.z - hd < -d / 2 + 0.06) {
+      used += hw * 2;
+      n += 1;
+    }
+  });
+  const g = doorGeom(booth);
+  let gap = null;
+  if (g && g.inward) {
+    products.forEach((p) => {
+      const { hw, hd } = footHalf(p, true);
+      const dx = Math.max(p.position.x - hw - g.hx, g.hx - (p.position.x + hw), 0);
+      const dz = Math.max(p.position.z - hd - g.z, g.z - g.r - (p.position.z + hd), 0);
+      const dist = Math.hypot(dx, dz);
+      if (gap === null || dist < gap) gap = dist;
+    });
+  }
+  return {
+    backUsed: n ? Math.round(used / MM_TO_M) : null,
+    backFree: n ? Math.round(booth.width - used / MM_TO_M) : null,
+    doorGap: gap === null ? null : Math.round(gap / MM_TO_M),
+  };
+}
+const mmIn = (mm) => `${mm} mm (${(mm / 25.4).toFixed(1)} in)`;
 function warningReasonLabel(reason) {
   return tr(WARNING_REASON_TEXT[reason] || 'Needs placement review');
 }
@@ -1152,6 +1235,21 @@ const KO = {
   "Templates": "템플릿",
   "Booth Type": "부스 유형",
   "Wall Booth": "벽체 부스",
+  "Room": "방",
+  "A customer's room with a door": "문이 있는 고객 공간",
+  "Room check": "공간 점검",
+  "Back wall": "뒷벽",
+  "free": "여유",
+  "Open door to nearest unit": "열린 문과 가장 가까운 제품",
+  "Door (front wall)": "문 (앞벽)",
+  "From left wall": "왼쪽 벽에서",
+  "Door width": "문 폭",
+  "Hinge left": "경첩 왼쪽",
+  "Hinge right": "경첩 오른쪽",
+  "Opens in": "안으로 열림",
+  "Opens out": "밖으로 열림",
+  "In the way of the door": "문 여는 자리와 겹침",
+  "Door": "문",
   "Curtain Booth": "커튼 부스",
   "Solid panel walls": "단단한 패널 벽",
   "Pole frame with fabric curtains": "파이프 프레임과 천 커튼",
@@ -1698,10 +1796,8 @@ const VISITOR_LINES = [
 
 /* Clamp a product's position so its whole footprint stays inside the
    booth (bw x bd in mm). Rotations are in 90 degree steps.           */
-function clampToBooth(p, bw, bd) {
-  const turned = Math.round((p.rotation || 0) / 90) % 2 === 1;
-  const hw = ((turned ? p.depth : p.width) * MM_TO_M) / 2;
-  const hd = ((turned ? p.width : p.depth) * MM_TO_M) / 2;
+function clampToBooth(p, bw, bd, outer) {
+  const { hw, hd } = footHalf(p, outer);
   const lim = (v, h, half) => (half - h <= 0 ? 0 : Math.max(-half + h, Math.min(half - h, v)));
   return {
     x: lim(p.position.x, hw, (bw * MM_TO_M) / 2),
@@ -1709,7 +1805,7 @@ function clampToBooth(p, bw, bd) {
   };
 }
 const keepIn = (p, booth) => {
-  const c = clampToBooth(p, booth.width, booth.depth);
+  const c = clampToBooth(p, booth.width, booth.depth, isRoom(booth));
   return c.x === p.position.x && c.z === p.position.z ? p : { ...p, position: c };
 };
 
@@ -6437,7 +6533,7 @@ function BoothSimulator() {
       grid.position.y = 0.001;
       group.add(grid);
     }
-    if (look.aisle !== null) {
+    if (look.aisle !== null && !isRoom(booth)) {
       // hall floor around the booth, in a different carpet colour
       const aw = w + 9,
         ad = d + 9;
@@ -6607,7 +6703,42 @@ function BoothSimulator() {
       right.receiveShadow = true;
       group.add(right);
 
-      if (look.sign) {
+      if (isRoom(booth)) {
+        // a customer's room: no branding; a low front wall with the door
+        // opening, the door leaf standing open and its swing on the floor
+        const g = doorGeom(booth);
+        const curbH = 0.1;
+        const seg = (xa, xb) => {
+          if (xb - xa < 0.005) return;
+          const m = new THREE.Mesh(new THREE.BoxGeometry(xb - xa, curbH, wallThk), wallMat);
+          m.position.set((xa + xb) / 2, curbH / 2, d / 2);
+          m.receiveShadow = true;
+          group.add(m);
+        };
+        seg(-w / 2, Math.max(-w / 2, g.x0));
+        seg(Math.min(w / 2, g.x1), w / 2);
+        const sgn = g.inward ? -1 : 1;
+        const leaf = new THREE.Mesh(
+          new THREE.BoxGeometry(0.04, 2.03, g.r),
+          new THREE.MeshStandardMaterial({ color: 0xd9d4c8, roughness: 0.8, transparent: true, opacity: 0.55 })
+        );
+        leaf.position.set(g.hx + g.dir * 0.02, 2.03 / 2, g.z + (sgn * g.r) / 2);
+        group.add(leaf);
+        // quarter-circle swing: ring drawn in XY, laid flat (y -> -z)
+        const start = g.inward ? (g.dir > 0 ? 0 : Math.PI / 2) : g.dir > 0 ? Math.PI * 1.5 : Math.PI;
+        const arcMat = new THREE.MeshBasicMaterial({ color: 0x1f5fae, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+        const arc = new THREE.Mesh(new THREE.RingGeometry(g.r - 0.012, g.r, 48, 1, start, Math.PI / 2), arcMat);
+        arc.rotation.x = -Math.PI / 2;
+        arc.position.set(g.hx, 0.004, g.z);
+        group.add(arc);
+        const fan = new THREE.Mesh(
+          new THREE.CircleGeometry(g.r - 0.012, 48, start, Math.PI / 2),
+          new THREE.MeshBasicMaterial({ color: 0x1f5fae, side: THREE.DoubleSide, transparent: true, opacity: 0.1, depthWrite: false })
+        );
+        fan.rotation.x = -Math.PI / 2;
+        fan.position.set(g.hx, 0.003, g.z);
+        group.add(fan);
+      } else if (look.sign) {
         // logo sign high on the back wall, like the lettering on a real booth
         const sign = makeLogoSign(Math.min(w * 0.42, 2.4));
         sign.position.set(0, wh - 0.38, -d / 2 + wallThk / 2 + 0.004);
@@ -6630,7 +6761,7 @@ function BoothSimulator() {
       controlsRef.current.target.set(0, wh * 0.3, 0);
       controlsRef.current.update();
     }
-  }, [booth.width, booth.depth, booth.wallHeight, booth.style, booth.look]);
+  }, [booth.width, booth.depth, booth.wallHeight, booth.style, booth.look, booth.door]);
 
   /* ---------- visitors walking past the booth ---------- */
   useEffect(() => {
@@ -6710,17 +6841,18 @@ function BoothSimulator() {
     const w = (booth.width * MM_TO_M) / 2;
     const d = (booth.depth * MM_TO_M) / 2;
     const newWarn = {};
+    const room = isRoom(booth);
+    const dg = doorGeom(booth);
     products.forEach((p) => {
-      const halfW =
-        ((p.rotation % 180 === 0 ? p.width : p.depth) * MM_TO_M) / 2;
-      const halfD =
-        ((p.rotation % 180 === 0 ? p.depth : p.width) * MM_TO_M) / 2;
+      const { hw: halfW, hd: halfD } = footHalf(p, room);
       // bounds check
       if (
         Math.abs(p.position.x) + halfW > w + 0.001 ||
         Math.abs(p.position.z) + halfD > d + 0.001
       ) {
         newWarn[p.instanceId] = 'out_of_bounds';
+      } else if (inDoorSwing(p, dg)) {
+        newWarn[p.instanceId] = 'door_swing';
       }
     });
     // collisions (simple AABB)
@@ -6728,10 +6860,8 @@ function BoothSimulator() {
       for (let j = i + 1; j < products.length; j++) {
         const a = products[i],
           b = products[j];
-        const aw = ((a.rotation % 180 === 0 ? a.width : a.depth) * MM_TO_M) / 2;
-        const ad = ((a.rotation % 180 === 0 ? a.depth : a.width) * MM_TO_M) / 2;
-        const bw = ((b.rotation % 180 === 0 ? b.width : b.depth) * MM_TO_M) / 2;
-        const bd = ((b.rotation % 180 === 0 ? b.depth : b.width) * MM_TO_M) / 2;
+        const { hw: aw, hd: ad } = footHalf(a, room);
+        const { hw: bw, hd: bd } = footHalf(b, room);
         const dx = Math.abs(a.position.x - b.position.x);
         const dz = Math.abs(a.position.z - b.position.z);
         if (dx < aw + bw - 0.005 && dz < ad + bd - 0.005) {
@@ -6741,7 +6871,7 @@ function BoothSimulator() {
       }
     }
     setWarnings(newWarn);
-  }, [products, booth.width, booth.depth, propsReady]);
+  }, [products, booth.width, booth.depth, booth.style, booth.door, propsReady]);
 
   /* ---------- selection / warning highlight ---------- */
   useEffect(() => {
@@ -6963,7 +7093,7 @@ function BoothSimulator() {
     let newZ = floorPt.z + drag.offsetZ;
     const dragged = productsRef.current.find((p) => p.instanceId === drag.instanceId);
     if (dragged) {
-      const c = clampToBooth({ ...dragged, position: { x: newX, z: newZ } }, booth.width, booth.depth);
+      const c = clampToBooth({ ...dragged, position: { x: newX, z: newZ } }, booth.width, booth.depth, isRoom(booth));
       newX = c.x;
       newZ = c.z;
     }
@@ -7914,11 +8044,32 @@ function BoothSimulator() {
                 <ChevronDown className="w-3.5 h-3.5 text-gray-500" />
               </div>
               <div className="text-gray-500">
-                {tr(booth.style === 'curtain' ? 'Curtain Booth' : 'Wall Booth')} · {tr('wall')}{' '}
+                {tr(booth.style === 'curtain' ? 'Curtain Booth' : booth.style === 'room' ? 'Room' : 'Wall Booth')} · {tr('wall')}{' '}
                 {fromMM(booth.wallHeight, booth.unit)}
                 {booth.unit}
               </div>
             </button>
+            {(() => {
+              const rc = openMenu === 'booth' ? null : roomCheck(booth, products);
+              if (!rc || (rc.backFree === null && rc.doorGap === null)) return null;
+              const tight = (v, lim) => (v !== null && v < lim ? 'text-red-600 font-semibold' : 'text-gray-900');
+              return (
+                <div className="mt-1.5 bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs leading-relaxed shadow-sm">
+                  <div className="font-medium text-gray-900">{tr('Room check')}</div>
+                  {rc.backFree !== null && (
+                    <div className="text-gray-500">
+                      {tr('Back wall')}: {rc.backUsed} / {booth.width} mm · {tr('free')}{' '}
+                      <span className={tight(rc.backFree, 50)}>{mmIn(rc.backFree)}</span>
+                    </div>
+                  )}
+                  {rc.doorGap !== null && (
+                    <div className="text-gray-500">
+                      {tr('Open door to nearest unit')}: <span className={tight(rc.doorGap, 300)}>{mmIn(rc.doorGap)}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {openMenu === 'booth' && (
               <div className="mt-1.5 w-72 bg-white border border-gray-200 rounded-lg shadow-lg p-3 space-y-3">
                 <div className="text-xs font-medium text-gray-900">{tr('Booth settings')}</div>
@@ -7963,6 +8114,7 @@ function BoothSimulator() {
                     {[
                       ['wall', 'Wall Booth', 'Solid panel walls'],
                       ['curtain', 'Curtain Booth', 'Pole frame with fabric curtains'],
+                      ['room', 'Room', "A customer's room with a door"],
                     ].map(([k, label, hint]) => (
                       <button
                         key={k}
@@ -7978,6 +8130,37 @@ function BoothSimulator() {
                     ))}
                   </div>
                 </div>
+                {isRoom(booth) && (() => {
+                  const door = roomDoor(booth);
+                  const setDoor = (patch) => setBooth((b) => ({ ...b, door: { ...roomDoor(b), ...patch } }));
+                  const pick = (key, opts) => (
+                    <div className="flex gap-1">
+                      {opts.map(([v, label]) => (
+                        <button
+                          key={v}
+                          onClick={() => setDoor({ [key]: v })}
+                          className={
+                            'flex-1 text-xs py-1 rounded border ' +
+                            (door[key] === v ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50')
+                          }
+                        >
+                          {tr(label)}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                  return (
+                    <div>
+                      <div className="text-[11px] text-gray-500 mb-1">{tr('Door (front wall)')}</div>
+                      <div className="flex flex-col gap-1.5">
+                        <NumInput label={tr('From left wall')} valueMM={door.offset} unit={booth.unit} onChange={(mm) => setDoor({ offset: mm })} />
+                        <NumInput label={tr('Door width')} valueMM={door.width} unit={booth.unit} onChange={(mm) => setDoor({ width: mm })} />
+                        {pick('hinge', [['left', 'Hinge left'], ['right', 'Hinge right']])}
+                        {pick('swing', [['in', 'Opens in'], ['out', 'Opens out']])}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
