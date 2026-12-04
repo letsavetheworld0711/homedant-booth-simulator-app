@@ -6915,21 +6915,26 @@ function BoothSimulator() {
         side: THREE.DoubleSide,
       });
       const wallThk = 0.05;
+      // A room's size is its clear inside size, so its walls stand outside
+      // that line; a booth's walls stay centred on its edge as before.
+      // (Centred walls swallowed 25 mm of anything standing flush against
+      // them: the wall-side posts of a unit showed as slivers.)
+      const wOut = isRoom(booth) ? wallThk / 2 : 0;
       // back wall (along +X)
-      const backGeo = new THREE.BoxGeometry(w, wh, wallThk);
+      const backGeo = new THREE.BoxGeometry(w + wOut * 4, wh, wallThk);
       const back = new THREE.Mesh(backGeo, wallMat);
-      back.position.set(0, wh / 2, -d / 2);
+      back.position.set(0, wh / 2, -d / 2 - wOut);
       back.receiveShadow = true;
       group.add(back);
       // left wall
       const sideGeo = new THREE.BoxGeometry(wallThk, wh, d);
       const left = new THREE.Mesh(sideGeo, wallMat);
-      left.position.set(-w / 2, wh / 2, 0);
+      left.position.set(-w / 2 - wOut, wh / 2, 0);
       left.receiveShadow = true;
       group.add(left);
       // right wall
       const right = new THREE.Mesh(sideGeo, wallMat);
-      right.position.set(w / 2, wh / 2, 0);
+      right.position.set(w / 2 + wOut, wh / 2, 0);
       right.receiveShadow = true;
       group.add(right);
 
@@ -6941,7 +6946,7 @@ function BoothSimulator() {
         const seg = (xa, xb) => {
           if (xb - xa < 0.005) return;
           const m = new THREE.Mesh(new THREE.BoxGeometry(xb - xa, curbH, wallThk), wallMat);
-          m.position.set((xa + xb) / 2, curbH / 2, d / 2);
+          m.position.set((xa + xb) / 2, curbH / 2, d / 2 + wOut);
           m.receiveShadow = true;
           group.add(m);
         };
