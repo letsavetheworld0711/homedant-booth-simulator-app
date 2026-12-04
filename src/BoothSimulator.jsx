@@ -3773,8 +3773,32 @@ function addHangingClothes(group, w, d, rodY, maxLen, seed) {
     put(g, new THREE.CylinderGeometry(0.003, 0.003, 0.05, 6), steel, 0, -0.012, 0);
     put(g, new THREE.BoxGeometry(0.012, 0.016, gw), wood, 0, -0.045, 0);
     const cloth = mat(pick(tones), 1);
-    put(g, new THREE.BoxGeometry(thick, 0.06, gw * 0.55), cloth, 0, -0.07, 0); // collar
-    put(g, new THREE.BoxGeometry(thick, len, gw), cloth, 0, -0.09 - len / 2, 0);
+    // a garment seen side-on: neck, sloping shoulders, body widening a
+    // little to the hem, with soft edges (a prop, not a product part)
+    const hw = gw / 2,
+      top = -0.05,
+      hem = top - len;
+    const sil = new THREE.Shape();
+    sil.moveTo(-0.035, top);
+    sil.lineTo(0.035, top);
+    sil.quadraticCurveTo(hw * 0.7, top - 0.012, hw, top - 0.05);
+    sil.lineTo(hw * 0.96, top - 0.11);
+    sil.lineTo(hw * 0.9, hem + 0.01);
+    sil.quadraticCurveTo(0, hem - 0.012, -hw * 0.9, hem + 0.01);
+    sil.lineTo(-hw * 0.96, top - 0.11);
+    sil.lineTo(-hw, top - 0.05);
+    sil.quadraticCurveTo(-hw * 0.7, top - 0.012, -0.035, top);
+    const body = new THREE.ExtrudeGeometry(sil, {
+      depth: thick,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+      curveSegments: 8,
+    });
+    body.translate(0, 0, -thick / 2);
+    body.rotateY(Math.PI / 2); // silhouette across the depth of the rack
+    put(g, body, cloth, 0, 0, 0);
     x += R(0.07, 0.11);
   }
 }
@@ -6818,6 +6842,8 @@ function BoothSimulator() {
         }
         mesh = buildProductMesh(p, tpl);
         if (BUYER_MODE) addGroundShadows(mesh, p);
+        // in a room, a soft shade where the unit meets the floor
+        else if (isRoom(booth)) mesh.add(makeContactShadow(p.width * MM_TO_M, p.depth * MM_TO_M, 0.22, 1.25));
         if (p.caption) {
           const cap = makeSpeechBubble(p.caption, 0.55);
           cap.position.set(0, (p.height * MM_TO_M) + 0.12, 0);
