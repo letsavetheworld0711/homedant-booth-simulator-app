@@ -269,11 +269,14 @@ export function addProps(obj, props, models) {
    adds up the way a camera sees it. The hue the customer sees on a lit
    face stays the product colour.                                      */
 /* finish (photo mode's own surface values; the booth keeps its tuned ones):
-   paint: powder-coated steel - no metal, satin sheen
-   cap:   moulded plastic foot
+   paint: powder-coated steel - no metal, satin sheen (also the black caster fork)
+   cap:   moulded plastic foot, post caps, joint connector, handle brackets
+   hub:   plastic caster hub
+   tire:  caster tyre (rubber / PU)
+   metal: exposed zinc / steel - axle, nuts, stud, caster brackets, hanger rod
    and no self-glow: the booth lifts white undersides with emissive, which in
    a photo turns every face of the frame into the same flat white.      */
-export const DEF_FINISH = { on: true, paintRough: 0.4, capRough: 0.7, noGlow: true };
+export const DEF_FINISH = { on: true, paintRough: 0.4, capRough: 0.7, hubRough: 0.45, tireRough: 0.6, metalRough: 0.32, noGlow: true };
 function photoMaterials(root, propScale, finish) {
   const F = finish && finish.on ? Object.assign({}, DEF_FINISH, finish) : null;
   const seen = new Map();
@@ -297,6 +300,15 @@ function photoMaterials(root, propScale, finish) {
       } else if (ud.finish === 'cap') {
         n.metalness = 0;
         n.roughness = F.capRough;
+      } else if (ud.finish === 'hub') {
+        n.metalness = 0;
+        n.roughness = F.hubRough;
+      } else if (ud.finish === 'tire') {
+        n.metalness = 0;
+        n.roughness = F.tireRough;
+      } else if (ud.finish === 'metal') {
+        // keeps its metalness: the photo room is what it reflects
+        n.roughness = F.metalRough;
       }
       if (F.noGlow && n.emissive && !n.emissiveMap) n.emissive.setRGB(0, 0, 0);
       // glass (glTF KHR_materials_transmission, which this three.js does not

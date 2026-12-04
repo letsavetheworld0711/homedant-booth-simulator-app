@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { CASTER_MODELS } from './casterModels.js';
 import {
   Plus,
   Trash2,
@@ -288,6 +289,8 @@ const PRODUCT_LIBRARY = [
     sizeOptions: HOMEDANT_HOUSE_SIZES,
     tierOptions: [2],
     defaultTier: 2,
+    drawerOptions: [2, 3], // stacked drawers under the first board
+    defaultDrawers: 3,
     frameColors: ['black', 'white'],
     boardColors: ['wood', 'white'],
     addOns: ['drawer'],
@@ -1408,6 +1411,7 @@ const KO = {
   "blue": "블루",
   "TV": "TV",
   "Hanger bars": "행거봉 수",
+  "Drawers": "서랍 단수",
   "Choose an item for each spot, left to right. Level 1 is the lowest.": "칸마다 놓을 물건을 고르세요. 왼쪽부터 순서대로이고, 1번이 가장 아랫단입니다.",
   "Reset to auto": "자동으로 되돌리기",
   "off": "끔",
@@ -1596,7 +1600,7 @@ function makeSpeechBubble(text, width = 0.9) {
    buyer view where cast shadows are off: it keeps the product standing
    on something without drawing a floor.                               */
 let _contactTex = null;
-function makeContactShadow(w, d) {
+function makeContactShadow(w, d, opacity = 0.32, spread = 1.75) {
   if (!_contactTex) {
     const c = document.createElement('canvas');
     c.width = c.height = 256;
@@ -1607,14 +1611,82 @@ function makeContactShadow(w, d) {
     _contactTex = new THREE.CanvasTexture(c);
   }
   const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(w * 1.75, d * 1.75 + 0.2),
-    new THREE.MeshBasicMaterial({ map: _contactTex, transparent: true, opacity: 0.32, depthWrite: false })
+    new THREE.PlaneGeometry(w * spread, d * spread + 0.2 * (spread / 1.75)),
+    new THREE.MeshBasicMaterial({ map: _contactTex, transparent: true, opacity, depthWrite: false })
   );
   m.rotation.x = -Math.PI / 2;
   m.position.y = 0.002;
   m.renderOrder = -1;
   m.userData.sharedAsset = true; // the texture is shared
   return m;
+}
+/* Buyer view grounding. The key light now casts real shadows (parts shade
+   each other and fall on an invisible shadow-catcher floor); on top of that
+   each part that actually touches the floor - a caster tyre, a foot cap -
+   gets a small soft dark patch, the light that never reaches under it.  */
+let _blobTex = null;
+let _blobMat = null;
+function blobTexture() {
+  if (_blobTex) return _blobTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(0,0,0,1)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.55)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 64, 64);
+  _blobTex = new THREE.CanvasTexture(c);
+  return _blobTex;
+}
+function addGroundShadows(mesh, p) {
+  const w = p.width * MM_TO_M,
+    d = p.depth * MM_TO_M;
+  // a light, tighter version of the old footprint shade
+  mesh.add(makeContactShadow(w, d, 0.16, 1.2));
+  // invisible floor that only shows the cast shadow; sized to where the
+  // key light (from +x, +z, about 54 degrees up) can throw it, so it costs
+  // no more screen than it needs
+  const h = (p.height || 1000) * MM_TO_M + 0.15;
+  const L = h * 0.72;
+  const x0 = -w / 2 - 0.8 * L - 0.15,
+    x1 = w / 2 + 0.15,
+    z0 = -d / 2 - 0.6 * L - 0.15,
+    z1 = d / 2 + 0.15;
+  const catcher = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), new THREE.ShadowMaterial({ opacity: 0.16 }));
+  catcher.rotation.x = -Math.PI / 2;
+  catcher.position.set((x0 + x1) / 2, 0.0004, (z0 + z1) / 2);
+  catcher.receiveShadow = true;
+  catcher.renderOrder = -2;
+  mesh.add(catcher);
+  mesh.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const spots = [];
+  mesh.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.castShadow) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    if (box.min.y > 0.004 || box.max.y - box.min.y > 0.25) return; // touches the floor, and is small
+    const cx = (box.min.x + box.max.x) / 2,
+      cz = (box.min.z + box.max.z) / 2,
+      r = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+    const near = spots.find((s) => Math.hypot(s.x - cx, s.z - cz) < 0.03);
+    if (near) near.r = Math.max(near.r, r);
+    else spots.push({ x: cx, z: cz, r });
+  });
+  if (!spots.length || spots.length > 24) return;
+  if (!_blobMat) _blobMat = new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, opacity: 0.42, depthWrite: false });
+  const mat = _blobMat;
+  spots.forEach((s) => {
+    const size = Math.min(0.12, Math.max(0.035, s.r * 1.5));
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(s.x, 0.0025, s.z);
+    m.renderOrder = -1;
+    m.userData.sharedAsset = true; // shared texture and material
+    mesh.add(m);
+  });
 }
 const VISITOR_LINES = [
   'Hi, your items look great!',
@@ -1769,12 +1841,26 @@ function isLevelProduct(tpl) {
 const HH_LEVEL_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 'trolley'];
 // products that can be dressed with display items
 const HH_ITEM_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 'drawer', 'trolley'];
-const HH_DRAWER_TOP = 515; // board over the two drawers of the drawer hanger
+const HH_DRAWER_TOP = 515; // board over the drawers when there are two
+const HH_DRAWER_PITCH = 180; // one drawer: 175 mm front + 5 mm gap
+const HH_DRAWER_Y0 = 93; // bottom of the lowest drawer front
 const HH_LEVEL_MIN = 112; // lowest level: 50 gap + 53 beam + 9 board
 const HH_LEVEL_STEP = 33; // slot pitch
 const HH_LEVEL_GAP = 99; // minimum distance between two levels
 function hhLevelKey(p) {
-  return `${p.tier}-${p.height}`;
+  return p.productId === 'hh_drawer' ? `${p.tier}-${p.height}-d${hhDrawerCount(p)}` : `${p.tier}-${p.height}`;
+}
+/* HOMEDANT HOUSE drawer hanger: 3 drawers as standard, 2 as an option.
+   Three only when the board over them still leaves room below the top. */
+function hhDrawerChoices(p) {
+  return [2, 3].filter((n) => n === 2 || p.height >= HH_DRAWER_TOP + HH_DRAWER_PITCH + 2 * HH_LEVEL_GAP);
+}
+function hhDrawerCount(p) {
+  const want = p.drawers === 2 ? 2 : 3;
+  return hhDrawerChoices(p).includes(want) ? want : 2;
+}
+function hhDrawerTop(p) {
+  return HH_DRAWER_TOP + (hhDrawerCount(p) - 2) * HH_DRAWER_PITCH;
 }
 /* Frame specs. HH is the HOMEDANT HOUSE frame further down; these two
    come from the SPEEDRACK and MAX 200 part files (sizes in metres):
@@ -1841,7 +1927,7 @@ function hhDefaultLevels(p, tiers) {
   // drawer hanger: one board over the drawers, one at the top
   if (p.productId === 'hh_drawer')
     return [
-      { h: Math.min(HH_DRAWER_TOP, p.height - HH_LEVEL_GAP), style: 'basic' },
+      { h: Math.min(hhDrawerTop(p), p.height - HH_LEVEL_GAP), style: 'basic' },
       { h: p.height, style: 'basic' },
     ];
   // perforated trolley: trays below, a flat top
@@ -2104,7 +2190,7 @@ function plasticOf(frameMat) {
   const hex = frameMat.color.getHex();
   const m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.8, metalness: 0 });
   if (isLightHex(hex)) m.color.multiplyScalar(0.9);
-  return m;
+  return applySurface(m, 'cap');
 }
 // SPEEDRACK foot (안전좌): an L-shaped plastic cap around the post bottom
 function addSPFeet(group, w, d, frameMat) {
@@ -2226,9 +2312,7 @@ function hhJointMat(frameMat) {
   const hex = frameMat.color.getHex();
   const m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.7, metalness: 0 });
   m.color.multiplyScalar(isLightHex(hex) ? 0.86 : 1.25);
-  if (frameMat.userData && frameMat.userData.frameShade) applyFrameEnv(m);
-  m.userData.finish = 'cap';
-  return m;
+  return applySurface(m, 'cap');
 }
 // SP: steel L sleeve outside the post: 37.5 mm legs, 1.2 mm sheet, 71 mm
 // tall, the leg ends rolled back round the post flange tips
@@ -2273,8 +2357,10 @@ function addHHPosts(group, w, d, h, frameMat) {
     metalness: frameMat.metalness,
   });
   capSide.color.multiplyScalar(capLight ? 0.88 : 1);
-  const capTop = capSide.clone();
+  const capTop = capSide.clone(); // (clone drops the shader hook: both set below)
   capTop.color.setHex(capHex).multiplyScalar(capLight ? 0.7 : 1);
+  applySurface(capSide, 'cap');
+  applySurface(capTop, 'cap');
   const capMat = [capSide, capSide, capTop, capSide, capSide, capSide];
   const joints = postJointsFor(frameMat.userData.hh.product, 'hh').filter((y) => y > 0.05 && y < h - 0.05);
   const bandMat = joints.length ? hhJointMat(frameMat) : null;
@@ -2459,15 +2545,31 @@ function addHHLevel(group, w, d, yBoard, boardMat, frameMat, thickness, style, p
    and around and so differs per face, and gives the paint its sheen.
    Booth walls, floor and everything else keep their lighting.          */
 let FRAME_ENV = null;
-const FRAME_ENV_INTENSITY = 0.15;
-const FRAME_AMBIENT = 0.45; // share of the flat ambient light the frame keeps
+/* Buyer / booth view reflections, per kind of surface. The simulator lights
+   products with a flat ambient light, which hides form; each surface keeps
+   part of it and takes a soft room reflection instead, in the share its
+   real finish has (photo mode has its own room and its own values):
+   paint  powder-coated steel: frame, beams, drawers, painted caster fork
+   cap    moulded plastic: post caps, feet, joint connector, handle brackets
+   hub    plastic wheel hub
+   tire   caster tyre (rubber / PU): almost no reflection
+   metal  exposed zinc / steel: axle, nuts, stud, caster brackets, hanger rod */
+const SURFACE_SHADE = {
+  paint: { env: 0.15, amb: 0.45 },
+  cap: { env: 0.08, amb: 0.6 },
+  hub: { env: 0.1, amb: 0.6 },
+  tire: { env: 0.04, amb: 0.75 },
+  metal: { env: 1.0, amb: 0.5 },
+};
 function setFrameEnv(tex) {
   FRAME_ENV = tex;
 }
-function applyFrameEnv(m) {
-  if (!FRAME_ENV) return;
+function applySurface(m, kind) {
+  m.userData.finish = kind; // photo mode reads this
+  const S = SURFACE_SHADE[kind];
+  if (!FRAME_ENV || !S) return m;
   m.envMap = FRAME_ENV;
-  m.envMapIntensity = FRAME_ENV_INTENSITY;
+  m.envMapIntensity = S.env;
   m.userData.frameShade = true;
   m.onBeforeCompile = (sh) => {
     // the chunk is still an #include here: put in its text with the change
@@ -2475,11 +2577,15 @@ function applyFrameEnv(m) {
       '#include <lights_fragment_begin>',
       THREE.ShaderChunk.lights_fragment_begin.replace(
         'vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );',
-        `vec3 irradiance = getAmbientLightIrradiance( ambientLightColor ) * ${FRAME_AMBIENT.toFixed(2)};`
+        `vec3 irradiance = getAmbientLightIrradiance( ambientLightColor ) * ${S.amb.toFixed(2)};`
       )
     );
   };
-  m.customProgramCacheKey = () => 'frameShade';
+  m.customProgramCacheKey = () => 'surf_' + kind;
+  return m;
+}
+function applyFrameEnv(m) {
+  return applySurface(m, 'paint');
 }
 function makeMaterials(p, opts = {}) {
   const frameHex = frameHexOf(p.frameColor);
@@ -2605,7 +2711,7 @@ function makeMaterials(p, opts = {}) {
   frame.userData.finish = 'paint';
   postMat.userData.finish = 'paint';
   if (frame.userData.hh) frame.userData.hh.slotMat.userData.finish = 'paint';
-  foot.userData.finish = 'cap';
+  applySurface(foot, 'cap');
   return { frame, board, foot, postMat, frameHex };
 }
 
@@ -3589,12 +3695,15 @@ function addHHHangerBar(group, w, d, frameMat, tiers, li = tiers - 1) {
   const beamTop = top.h * MM_TO_M - (top.style === 'basket' ? 0 : 0.009);
   const y = beamTop - BH + 0.005;
   const len = w - 2 * (T + t);
+  // exposed steel tube (3D 행거봉: 'Metal'). With the room reflection it
+  // reads as metal; without one (no env yet) the old lift keeps it bright.
   const steel = new THREE.MeshStandardMaterial({
     color: 0xe8ebee,
-    metalness: 0.15,
-    roughness: 0.25,
-    emissive: 0x2e2e2e, // keeps the bright tube from going grey in shade
+    metalness: FRAME_ENV ? 0.85 : 0.15,
+    roughness: FRAME_ENV ? 0.3 : 0.25,
+    emissive: FRAME_ENV ? 0x000000 : 0x2e2e2e,
   });
+  applySurface(steel, 'metal');
   const rodGeo = new THREE.CylinderGeometry(0.0125, 0.0125, len - 0.02, 20);
   rodGeo.rotateZ(Math.PI / 2);
   hhAdd(group, rodGeo, steel, 0, y, 0);
@@ -3665,80 +3774,94 @@ function hhOuterSize(p) {
     height: p.height + HH_CAP_RISE + casterMM,
   };
 }
-function addHHCaster(group, x, z, angle, brake, scale = 1) {
+/* Casters are the original 3D parts, reduced (casterModels.js):
+   c2  2-inch: the HOMEDANT HOUSE trolley caster (타공받침 트롤리 300/400 -
+       both files carry the same caster, no brake), with its bracket that
+       sits inside the post
+   c3  3-inch: 스피드랙MAX200_바퀴, c3b the same with its foot brake
+   The 2- and 3-inch casters are different parts, not one scaled: the
+   3-inch tyre is 75 x 31 mm against 48 x 23, the fork 60 mm wide against
+   42, with a different hub and swivel plate.                            */
+const _casterGeo = {};
+function b64Array(str, Type) {
+  const bin = atob(str);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Type(u8.buffer);
+}
+function casterGeo(model, part) {
+  const key = model + '/' + part;
+  if (_casterGeo[key]) return _casterGeo[key];
+  const src = CASTER_MODELS[model] && CASTER_MODELS[model][part];
+  if (!src) return null;
+  const P = b64Array(src[0], Int16Array),
+    N = b64Array(src[1], Int8Array),
+    I = b64Array(src[2], Uint16Array);
+  const pos = new Float32Array(P.length);
+  for (let i = 0; i < P.length; i++) pos[i] = P[i] * 0.00002; // 0.02 mm steps
+  const nor = new Float32Array(N.length);
+  for (let i = 0; i < N.length; i++) nor[i] = N[i] / 127;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setIndex(new THREE.BufferAttribute(I, 1));
+  g.computeBoundingSphere();
+  _casterGeo[key] = g;
+  return g;
+}
+/* Caster finishes from the 3D materials:
+   black (HOUSE, HOMEDANT): 바퀴블랙 tyre, 바퀴화이트 hub, 바퀴블랙메탈 fork
+     - a black coated fork, drawn as black paint
+   zinc  (MAX 200): 타이어 grey tyre, 휠 light hub, Metal- zinc fork
+   Axle, nuts, washers, stud and bracket: bright zinc ('Metal').        */
+const CASTER_LOOK = {
+  black: { tire: 0x151515, hub: 0xebeae6, fork: 0x1c1c1c, zincFork: false },
+  zinc: { tire: 0x696969, hub: 0xe6e6e6, fork: 0xb4b6ba, zincFork: true },
+};
+function casterMats(lookKey) {
+  const L = CASTER_LOOK[lookKey] || CASTER_LOOK.black;
+  const std = (o) => new THREE.MeshStandardMaterial(o);
+  return {
+    tire: applySurface(std({ color: L.tire, metalness: 0, roughness: 0.55 }), 'tire'),
+    hub: applySurface(std({ color: L.hub, metalness: 0, roughness: 0.45 }), 'hub'),
+    fork: L.zincFork
+      ? applySurface(std({ color: L.fork, metalness: 0.8, roughness: 0.35 }), 'metal')
+      : applySurface(std({ color: L.fork, metalness: 0, roughness: 0.5 }), 'paint'),
+    metal: applySurface(std({ color: 0xd2d5d9, metalness: 0.8, roughness: 0.35 }), 'metal'),
+    pad: applySurface(std({ color: 0x1f1f1f, metalness: 0, roughness: 0.6 }), 'paint'),
+  };
+}
+const CASTER_PARTS = ['tire', 'hub', 'fork', 'metal', 'pad'];
+function addHHCaster(group, x, z, angle, model, mats) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
   g.rotation.y = angle;
-  g.scale.setScalar(scale);
-  const black = new THREE.MeshStandardMaterial({
-    color: 0x161616,
-    metalness: 0.2,
-    roughness: 0.5,
+  CASTER_PARTS.forEach((part) => {
+    const geo = casterGeo(model, part);
+    if (geo) hhAdd(g, geo, mats[part], 0, 0, 0);
   });
-  const tyre = new THREE.MeshStandardMaterial({
-    color: 0x101010,
-    metalness: 0,
-    roughness: 0.35,
-  });
-  const hub = new THREE.MeshStandardMaterial({
-    color: 0xcfc7b2,
-    metalness: 0,
-    roughness: 0.5,
-  });
-  const steel = new THREE.MeshStandardMaterial({
-    color: 0xe2e5e8,
-    metalness: 0.15,
-    roughness: 0.3,
-  });
-  const R = 0.038; // 3-inch wheel
-  const trail = -0.026; // wheel centre sits behind the swivel axis
-  const axis = (geo) => {
-    geo.rotateX(Math.PI / 2); // lay the cylinder on its side (axle along z)
-    return geo;
-  };
-  // wheel: black tyre, pale hub showing on both faces, axle nut
-  hhAdd(g, axis(new THREE.CylinderGeometry(R, R, 0.022, 28)), tyre, trail, R, 0);
-  hhAdd(g, axis(new THREE.CylinderGeometry(R * 0.72, R * 0.72, 0.024, 24)), hub, trail, R, 0);
-  hhAdd(g, axis(new THREE.CylinderGeometry(0.012, 0.012, 0.026, 16)), black, trail, R, 0);
-  hhAdd(g, axis(new THREE.CylinderGeometry(0.0065, 0.0065, 0.04, 6)), steel, trail, R, 0);
-  // fork: one swept plate each side of the wheel, joined across the top
-  const side = new THREE.Shape();
-  side.moveTo(-0.06, 0.09);
-  side.lineTo(0.03, 0.09);
-  side.lineTo(-0.006, 0.026);
-  side.lineTo(-0.042, 0.026);
-  side.lineTo(-0.06, 0.07);
-  side.closePath();
-  const sideGeo = new THREE.ExtrudeGeometry(side, {
-    depth: 0.002,
-    bevelEnabled: false,
-  });
-  hhAdd(g, sideGeo, black, 0, 0, 0.0145);
-  hhAdd(g, sideGeo, black, 0, 0, -0.0165);
-  hhAdd(g, new THREE.BoxGeometry(0.09, 0.004, 0.033), black, -0.015, 0.09, 0);
-  // swivel plate, lock nut and the threaded stem that goes up into the bracket
-  hhAdd(g, new THREE.CylinderGeometry(0.027, 0.027, 0.008, 24), black, 0, 0.096, 0);
-  hhAdd(g, new THREE.CylinderGeometry(0.009, 0.009, 0.005, 6), steel, 0, 0.1015, 0);
-  hhAdd(g, new THREE.CylinderGeometry(0.005, 0.005, 0.03, 10), steel, 0, 0.115, 0);
-  if (brake) {
-    // foot brake lever sticking out behind the wheel
-    hhAdd(g, new THREE.BoxGeometry(0.036, 0.006, 0.02), black, -0.076, 0.085, 0);
-    hhAdd(g, new THREE.BoxGeometry(0.014, 0.012, 0.02), black, -0.097, 0.082, 0);
-  }
   group.add(g);
+  return g;
 }
-
-function addHHCasters(group, inner, w, d, casterH = HH_CASTER_H) {
-  const scale = casterH / HH_CASTER_H;
+// HOUSE (3D): swivel axis 12.4 mm in from both outer faces of the post;
+// the floor is 75.2 mm below the post in the 3D trolley (the product
+// heights here follow homedant.com, see HH_CASTER_H / FRAME_LIFT)
+const HH_CASTER_INSET = 0.0124;
+const C2_POST_Y = 0.0752;
+function addHHCasters(group, inner, w, d, casterH = HH_CASTER_H, p = null) {
+  const small = casterH === HH_CASTER_H2;
+  const kind = p ? specOfProduct(p).kind : 'hh';
+  const mats = casterMats(kind === 'lr' ? 'zinc' : 'black');
+  const zinc = mats.metal;
   const { postT: T } = HH;
-  const zinc = new THREE.MeshStandardMaterial({
-    color: 0xc9cdd2,
-    metalness: 0.2,
-    roughness: 0.4,
-  });
+  // HOUSE: the 3D caster bracket inside the post. HOMEDANT / MAX 200 keep
+  // the simple zinc plates (their own brackets are not modelled yet).
   const plateX = new THREE.BoxGeometry(0.03, 0.07, 0.0015);
   const plateZ = new THREE.BoxGeometry(0.0015, 0.07, 0.03);
   const base = new THREE.BoxGeometry(0.036, 0.003, 0.036);
+  const inset = kind === 'hh' ? HH_CASTER_INSET : 0.022;
+  // turns the 3D bracket (made for the -x / +z corner of the trolley) to each corner
+  const bracketTurn = { '1,-1': 0, '1,1': -Math.PI / 2, '-1,1': Math.PI, '-1,-1': Math.PI / 2 };
   [
     [-1, -1],
     [1, -1],
@@ -3747,16 +3870,21 @@ function addHHCasters(group, inner, w, d, casterH = HH_CASTER_H) {
   ].forEach(([sx, sz]) => {
     const ex = sx * (w / 2),
       ez = sz * (d / 2);
-    // bracket: two plates against the inside of the post + a base plate
-    hhAdd(inner, plateX, zinc, ex - sx * (T + 0.019), 0.035, ez - sz * (T + 0.001));
-    hhAdd(inner, plateZ, zinc, ex - sx * (T + 0.001), 0.035, ez - sz * (T + 0.019));
-    hhAdd(inner, base, zinc, ex - sx * 0.022, 0.0015, ez - sz * 0.022);
-    // caster under the bracket; the left pair (as you face it) carries
-    // the brakes, the right pair turns freely
-    // wheels trail in under the frame, so the casters stay inside the
-    // shelf's footprint (homedant.com gives the same W x D for both)
+    const ax = ex - sx * inset,
+      az = ez - sz * inset;
+    if (kind === 'hh') {
+      const br = hhAdd(inner, casterGeo('c2', 'bracket'), zinc, ax, -C2_POST_Y, az);
+      br.rotation.y = bracketTurn[sx + ',' + sz];
+    } else {
+      hhAdd(inner, plateX, zinc, ex - sx * (T + 0.019), 0.035, ez - sz * (T + 0.001));
+      hhAdd(inner, plateZ, zinc, ex - sx * (T + 0.001), 0.035, ez - sz * (T + 0.019));
+      hhAdd(inner, base, zinc, ax, 0.0015, az);
+    }
+    // wheels trail in under the frame. 3-inch: the left pair (as you face
+    // it) carries the brakes; the 2-inch 3D caster has none.
     const angle = sx > 0 ? -sz * 0.4 : Math.PI + sz * 0.4;
-    addHHCaster(group, ex - sx * 0.022, ez - sz * 0.022, angle, sx < 0, scale);
+    const model = small ? 'c2' : sx < 0 ? 'c3b' : 'c3';
+    addHHCaster(group, ax, az, angle, model, mats);
   });
 }
 
@@ -3825,15 +3953,18 @@ function buildRolling(group, p, tpl) {
   });
   group.add(inner);
   if (isHH) {
-    addHHCasters(group, inner, w, d, hhCasterH(p));
+    addHHCasters(group, inner, w, d, hhCasterH(p), p);
     return;
   }
   // wheels
   const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, 0.025, 16);
-  const wheelMat = new THREE.MeshStandardMaterial({
-    color: 0x111111,
-    roughness: 0.6,
-  });
+  const wheelMat = applySurface(
+    new THREE.MeshStandardMaterial({
+      color: 0x111111,
+      roughness: 0.6,
+    }),
+    'tire'
+  );
   const wheelOffset = 0.04;
   [
     [-w / 2 + wheelOffset, wheelR, -d / 2 + wheelOffset],
@@ -3979,7 +4110,7 @@ function hhPerfMaterial(len, height, hex, hanging = false) {
     t.anisotropy = 16;
     t.needsUpdate = true;
   });
-  return new THREE.MeshStandardMaterial({
+  return applySurface(new THREE.MeshStandardMaterial({
     color: hex,
     map,
     alphaMap: alpha,
@@ -3988,7 +4119,7 @@ function hhPerfMaterial(len, height, hex, hanging = false) {
     side: THREE.DoubleSide,
     roughness: 0.6,
     metalness: 0,
-  });
+  }), 'paint');
 }
 /* HOMEDANT HOUSE perforated trolley (from the product CAD, 300/400 x 600
    x 900): four posts on casters, tray levels with a flat top, perforated
@@ -4016,7 +4147,7 @@ function buildHHTrolley(group, p, tpl) {
   addPosts(inner, w, d, h, mats.frame, 0.025, { postMat: mats.postMat });
   addTierBoards(inner, w, d, h, tiers, mats.board, { frameMat: mats.frame });
   group.add(inner);
-  addHHCasters(group, inner, w, d, hhCasterH(p));
+  addHHCasters(group, inner, w, d, hhCasterH(p), p);
 
   // push handle: a moulded bracket over each post top at one end, and a
   // tube between them
@@ -4030,7 +4161,7 @@ function buildHHTrolley(group, p, tpl) {
   prof.lineTo(0.0015, 0);
   const bracketGeo = new THREE.ExtrudeGeometry(prof, { depth: 0.05, bevelEnabled: false, curveSegments: 14 });
   bracketGeo.translate(0, 0, -0.025);
-  const plastic = new THREE.MeshStandardMaterial({ color: mats.frameHex, roughness: 0.6, metalness: 0 });
+  const plastic = applySurface(new THREE.MeshStandardMaterial({ color: mats.frameHex, roughness: 0.6, metalness: 0 }), 'cap');
   [-1, 1].forEach((sz) => hhAdd(inner, bracketGeo, plastic, w / 2, h, sz * (d / 2 - F / 2)));
   const tube = new THREE.CylinderGeometry(0.0125, 0.0125, d - F, 20);
   tube.rotateX(Math.PI / 2);
@@ -4062,14 +4193,14 @@ function hhPegPanelMaterial(w, h, hex) {
   tex.repeat.set(w / 0.1, h / 0.1);
   tex.anisotropy = 8;
   tex.needsUpdate = true;
-  return new THREE.MeshStandardMaterial({
+  return applySurface(new THREE.MeshStandardMaterial({
     color: hex,
     map: tex,
     alphaTest: 0.5,
     side: THREE.DoubleSide,
     roughness: 0.6,
     metalness: 0,
-  });
+  }), 'paint');
 }
 /* HOMEDANT HOUSE pegboard shelf (and its rolling version): an ordinary
    shelf whose back and end beams are the perforated beam part, the same
@@ -4108,7 +4239,7 @@ function buildHHPegShelf(group, p, tpl) {
   addTierBoards(host, w, d, h, tiers, mats.board, { frameMat: mats.frame });
   if (tpl.rolling) {
     group.add(host);
-    addHHCasters(group, host, w, d, hhCasterH(p));
+    addHHCasters(group, host, w, d, hhCasterH(p), p);
   } else addPostFeet(group, w, d, mats.foot, 0.025);
 }
 
@@ -4132,12 +4263,15 @@ function buildPegboard(group, p, tpl) {
   const pegTex = makePegboardTexture(isBlack).clone();
   pegTex.wrapS = pegTex.wrapT = THREE.RepeatWrapping;
   pegTex.needsUpdate = true;
-  const panelMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: pegTex,
-    metalness: 0.25,
-    roughness: 0.7,
-  });
+  const panelMat = applySurface(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: pegTex,
+      metalness: 0,
+      roughness: 0.6,
+    }),
+    'paint'
+  );
 
   const tiers = p.tier || tpl.defaultTier;
   // place a pegboard panel in each gap between consecutive boards
@@ -4182,19 +4316,25 @@ function buildHHDrawerHanger(group, p, tpl) {
 
   // beams with no board: front and back at the floor, and the side
   // beams that carry the drawer rails
+  // drawers: 3 as standard, 2 as an option; each sits on its own pair of side beams
+  const nDrawers = hhDrawerCount(p);
+  const drawerY = Array.from({ length: nDrawers }, (_, i) => (HH_DRAWER_Y0 + i * HH_DRAWER_PITCH) * MM_TO_M);
   const plateX = new THREE.BoxGeometry(w - 2 * T, BH, t);
   const plateZ = new THREE.BoxGeometry(t, BH, d - 2 * T - 2 * t);
   [-1, 1].forEach((s) => {
     hhAdd(group, plateX, mats.frame, 0, 0.03 + BH / 2, s * (d / 2 - T - t / 2));
-    [0.09, 0.27].forEach((y) => hhAdd(group, plateZ, mats.frame, s * (w / 2 - T - t / 2), y + BH / 2, 0));
+    drawerY.forEach((y0) => hhAdd(group, plateZ, mats.frame, s * (w / 2 - T - t / 2), y0 - 0.003 + BH / 2, 0));
   });
 
   // drawers: painted steel like the frame, a bar handle on each front
-  const paint = new THREE.MeshStandardMaterial({
-    color: mats.frameHex,
-    metalness: mats.frame.metalness,
-    roughness: mats.frame.roughness,
-  });
+  const paint = applySurface(
+    new THREE.MeshStandardMaterial({
+      color: mats.frameHex,
+      metalness: mats.frame.metalness,
+      roughness: mats.frame.roughness,
+    }),
+    'paint'
+  );
   const fw = w - 0.082,
     fh = 0.175,
     zf = d / 2 - 0.006; // front face
@@ -4204,7 +4344,7 @@ function buildHHDrawerHanger(group, p, tpl) {
   bar.rotateZ(Math.PI / 2);
   const post = new THREE.CylinderGeometry(0.004, 0.004, 0.02, 10);
   post.rotateX(Math.PI / 2);
-  [0.093, 0.273].forEach((y0) => {
+  drawerY.forEach((y0) => {
     hhAdd(group, front, paint, 0, y0 + fh / 2, zf - 0.008);
     hhAdd(group, box, paint, 0, y0 + 0.006 + 0.08, zf - 0.016 - (d - 0.03) / 2);
     hhAdd(group, bar, paint, 0, y0 + fh / 2, zf + 0.02);
@@ -6147,6 +6287,7 @@ function BoothSimulator() {
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (BUYER_MODE) renderer.shadowMap.autoUpdate = false; // see animate()
     mount.appendChild(renderer.domElement);
     rendererRef.current = renderer;
     // soft room for the painted frame's reflections (products only)
@@ -6212,8 +6353,21 @@ function BoothSimulator() {
       lastT = now;
       if (tickRef.current) tickRef.current(dt);
       controls.update();
+      if (BUYER_MODE) {
+        // the buyer scene stands still: redraw the shadow map only when
+        // what is shown changes, not every frame
+        const pg = productsGroupRef.current,
+          bg = boothGroupRef.current;
+        let sig = (bg ? bg.children.length : 0) + '|';
+        if (pg) pg.children.forEach((c) => (sig += c.uuid + c.position.x.toFixed(3) + c.rotation.y.toFixed(3) + ';'));
+        if (sig !== shadowSig) {
+          shadowSig = sig;
+          renderer.shadowMap.needsUpdate = true;
+        }
+      }
       renderer.render(scene, camera);
     };
+    let shadowSig = '';
     animate();
 
     // cleanup
@@ -6253,10 +6407,10 @@ function BoothSimulator() {
       sceneRef.current && sceneRef.current.getObjectByName('keyLight');
     // (the studio floor is huge, but its products stand in the middle)
     if (keyLight) fitShadowToBooth(keyLight, booth.style === 'studio' ? 7 : w, booth.style === 'studio' ? 5 : d, wh);
-    // buyer view shows the product alone: no floor and no cast shadows,
-    // the lights still shade its faces
+    // buyer view shows the product alone, with no floor drawn: its cast
+    // shadows land on an invisible shadow-catcher (see below)
     const studio = booth.style === 'studio';
-    if (keyLight) keyLight.castShadow = !studio;
+    if (keyLight) keyLight.castShadow = true;
 
     // floor
     const floorGeo = new THREE.PlaneGeometry(w, d);
@@ -6298,7 +6452,9 @@ function BoothSimulator() {
     }
 
     if (booth.style === 'studio') {
-      // buyer configurator: products on a plain floor, no booth walls
+      // buyer configurator: products on a plain floor, no booth walls.
+      // The floor stays invisible; each product carries a shadow-catcher
+      // just big enough for its own shadow (addGroundShadows).
     } else if (booth.style === 'curtain') {
       // ---- CURTAIN BOOTH (pipe & drape) ----
       // Matches a real inline curtain booth: a TALL back curtain (full
@@ -6515,7 +6671,7 @@ function BoothSimulator() {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
       if (!tpl) return;
       let mesh = map.get(p.instanceId);
-      const fingerprint = `${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
+      const fingerprint = `${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-d${p.drawers || ''}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
         Array.isArray(p.levels)
           ? p.levels.map((l) => `${l.h}${l.style}`).join('.')
           : ''
@@ -6530,7 +6686,7 @@ function BoothSimulator() {
           disposeGroup(mesh);
         }
         mesh = buildProductMesh(p, tpl);
-        if (BUYER_MODE) mesh.add(makeContactShadow(p.width * MM_TO_M, p.depth * MM_TO_M));
+        if (BUYER_MODE) addGroundShadows(mesh, p);
         if (p.caption) {
           const cap = makeSpeechBubble(p.caption, 0.55);
           cap.position.set(0, (p.height * MM_TO_M) + 0.12, 0);
@@ -6869,6 +7025,7 @@ function BoothSimulator() {
         depth: tpl.defaultSize.depth,
         height: tpl.defaultSize.height,
         tier: tpl.defaultTier,
+        ...(tpl.defaultDrawers ? { drawers: tpl.defaultDrawers } : {}),
         frameColor: tpl.frameColors[0],
         boardColor: tpl.boardColors[0],
         position: { x: placeX, z: placeZ },
@@ -8082,6 +8239,26 @@ function PropertyPanel({
             </select>
           </Field>
         )}
+        {tpl.drawerOptions && (
+          <Field label={tr('Drawers')}>
+            <div className="flex gap-1.5">
+              {hhDrawerChoices(product).map((n) => (
+                <button
+                  key={n}
+                  onClick={() => update({ drawers: n })}
+                  className={`flex-1 text-xs py-1.5 rounded border transition ${
+                    hhDrawerCount(product) === n
+                      ? 'border-gray-900 bg-gray-900 text-white'
+                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  {n}
+                  {tr('-Tier')}
+                </button>
+              ))}
+            </div>
+          </Field>
+        )}
         {isLevelProduct(tpl) && tpl.type === 'garment' && product.tier >= 3 && (
           <Field label={tr('Hanger bars')}>
             <div className="flex gap-1.5">
@@ -8402,6 +8579,18 @@ function BuyerPanel({ base, tpl, setBase, compare, setCompare }) {
               {tierChoices(tpl, base).map((t) => (
                 <button key={t} onClick={() => setBase({ tier: t })} className={btn(base.tier === t)}>
                   {tpl.type === 'open_base' ? t - 1 : t}
+                </button>
+              ))}
+            </div>
+          </Field>
+        )}
+        {tpl.drawerOptions && (
+          <Field label={tr('Drawers')}>
+            <div className="flex gap-1">
+              {hhDrawerChoices(base).map((n) => (
+                <button key={n} onClick={() => setBase({ drawers: n })} className={btn(hhDrawerCount(base) === n)}>
+                  {n}
+                  {tr('-Tier')}
                 </button>
               ))}
             </div>
