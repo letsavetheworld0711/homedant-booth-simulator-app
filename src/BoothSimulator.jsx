@@ -1804,6 +1804,63 @@ function clampToBooth(p, bw, bd, outer) {
     z: lim(p.position.z, hd, (bd * MM_TO_M) / 2),
   };
 }
+/* Snapping while a product is dragged, like aligning shapes in a slide:
+   within SNAP_TOL its edges catch on the walls, sit flush against a
+   neighbour, or line up with a neighbour's edge. Each axis snaps on its
+   own, to the nearest catch. Returns the position and what it caught on
+   (for the guide lines).                                              */
+const SNAP_TOL = 0.06; // metres
+function snapPosition(p, x, z, others, bw, bd, outer) {
+  const { hw, hd } = footHalf(p, outer);
+  const W = (bw * MM_TO_M) / 2,
+    D = (bd * MM_TO_M) / 2;
+  const cx = [
+    { v: -W + hw, line: -W },
+    { v: W - hw, line: W },
+  ];
+  const cz = [
+    { v: -D + hd, line: -D },
+    { v: D - hd, line: D },
+  ];
+  others.forEach((o) => {
+    const { hw: ow, hd: od } = footHalf(o, outer);
+    const ox = o.position.x,
+      oz = o.position.z;
+    const nearZ = Math.abs(z - oz) < hd + od + SNAP_TOL; // side by side
+    const nearX = Math.abs(x - ox) < hw + ow + SNAP_TOL; // one in front of the other
+    if (nearZ) {
+      cx.push({ v: ox - ow - hw, line: ox - ow }); // flush on its left
+      cx.push({ v: ox + ow + hw, line: ox + ow }); // flush on its right
+    }
+    if (nearX) {
+      cz.push({ v: oz - od - hd, line: oz - od });
+      cz.push({ v: oz + od + hd, line: oz + od });
+    }
+    // line up front and back edges with a neighbour standing beside it,
+    // and left and right edges with one standing in front or behind
+    const beside = Math.abs(x - ox) >= hw + ow - SNAP_TOL && Math.abs(x - ox) < hw + ow + 0.6;
+    const inLine = Math.abs(z - oz) >= hd + od - SNAP_TOL && Math.abs(z - oz) < hd + od + 0.6;
+    if (beside) {
+      cz.push({ v: oz - od + hd, line: oz - od });
+      cz.push({ v: oz + od - hd, line: oz + od });
+    }
+    if (inLine) {
+      cx.push({ v: ox - ow + hw, line: ox - ow });
+      cx.push({ v: ox + ow - hw, line: ox + ow });
+    }
+  });
+  const best = (list, cur) => {
+    let hit = null;
+    list.forEach((c) => {
+      const dist = Math.abs(c.v - cur);
+      if (dist <= SNAP_TOL && (!hit || dist < hit.dist)) hit = { ...c, dist };
+    });
+    return hit;
+  };
+  const sx = best(cx, x),
+    sz = best(cz, z);
+  return { x: sx ? sx.v : x, z: sz ? sz.v : z, lineX: sx ? sx.line : null, lineZ: sz ? sz.line : null };
+}
 const keepIn = (p, booth) => {
   const c = clampToBooth(p, booth.width, booth.depth, isRoom(booth));
   return c.x === p.position.x && c.z === p.position.z ? p : { ...p, position: c };
@@ -3754,52 +3811,149 @@ function addDisplayItems(group, w, d, yTop, clear, seed, inset = 0, picks = null
   }
 }
 
-/* Clothes on the hanger bar: a wooden hanger and a garment for each,
-   hanging across the depth of the rack. maxLen keeps them clear of
-   whatever is on the level below.                                    */
+/* Clothes on the hanger bar (display props, not product parts).
+   Each garment is a soft tube lofted from the shoulder line to the hem:
+   wide across the depth of the rack, thin along it, with folds that grow
+   toward the hem, on a curved wooden hanger with a wire hook. Shirts and
+   jackets get sleeves. Colours are muted wardrobe tones and the cloth has
+   a fine weave, so a full bar reads as clothing, not coloured blocks.
+   maxLen keeps them clear of whatever is on the level below.          */
+let _weaveTex = null;
+function weaveTexture() {
+  if (_weaveTex) return _weaveTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#808080';
+  x.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 128; i += 2) {
+    x.fillStyle = i % 4 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.16)';
+    x.fillRect(i, 0, 1, 128);
+    x.fillRect(0, i, 128, 1);
+  }
+  _weaveTex = new THREE.CanvasTexture(c);
+  _weaveTex.wrapS = _weaveTex.wrapT = THREE.RepeatWrapping;
+  _weaveTex.repeat.set(14, 22);
+  return _weaveTex;
+}
+/* Lofted garment body. halfW(v), halfT(v): half width / thickness at
+   height fraction v (0 shoulder, 1 hem). folds: number of vertical folds;
+   drop: how far the shoulder line falls from the neck to its end.      */
+function garmentGeometry(len, halfW, halfT, folds, drop, phase) {
+  const U = 40,
+    V = 14;
+  const pos = [],
+    uv = [],
+    idx = [];
+  for (let j = 0; j <= V; j++) {
+    const v = j / V;
+    for (let i = 0; i <= U; i++) {
+      const u = (i / U) * Math.PI * 2;
+      const cu = Math.cos(u),
+        su = Math.sin(u);
+      const fold = 1 + 0.16 * v * v * Math.sin(folds * u + phase + v * 1.3);
+      const z = halfW(v) * cu * (v > 0.25 ? 1 + 0.03 * v * Math.sin(3 * u + phase) : 1);
+      const xx = halfT(v) * su * fold;
+      const shoulder = -drop * Math.pow(Math.abs(cu), 1.5);
+      const sway = 0.012 * v * Math.sin(2 * u + phase);
+      const y = shoulder * (1 - v) + (-len + 0.012 * Math.sin(folds * u + phase)) * v;
+      pos.push(xx + sway, y, z);
+      uv.push(i / U, v);
+    }
+  }
+  for (let j = 0; j < V; j++)
+    for (let i = 0; i < U; i++) {
+      const a = j * (U + 1) + i,
+        b = a + 1,
+        c = a + U + 1,
+        dd = c + 1;
+      idx.push(a, c, b, b, c, dd);
+    }
+  // close the shoulder line
+  const top = pos.length / 3;
+  pos.push(0, 0.004, 0);
+  uv.push(0.5, 0);
+  for (let i = 0; i < U; i++) idx.push(top, i, i + 1);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
 function addHangingClothes(group, w, d, rodY, maxLen, seed) {
-  const { rng, R, pick, mat, put, sub } = displayKit(group, seed);
+  const { rng, R, pick, put, sub } = displayKit(group, seed);
   if (maxLen < 0.3) return;
-  const tones = [0x9c2a2a, 0x6d6a64, 0x232a3a, 0x1c1c1c, 0xcfcac0, 0xb98a8f, 0x4b5a4a];
-  const wood = mat(0x8a6a45, 0.6);
-  const steel = mat(0xcfd3d7, 0.3);
-  const n = 4 + Math.floor(rng() * 4);
-  let x = R(-w / 2 + 0.12, -w / 2 + 0.3);
-  for (let i = 0; i < n && x < w / 2 - 0.12; i++) {
-    const gw = Math.min(d - 0.12, R(0.34, 0.42));
-    const len = maxLen * R(0.55, 1);
-    const thick = R(0.025, 0.045);
-    const g = sub(x, rodY, 0, R(-0.1, 0.1));
-    put(g, new THREE.CylinderGeometry(0.003, 0.003, 0.05, 6), steel, 0, -0.012, 0);
-    put(g, new THREE.BoxGeometry(0.012, 0.016, gw), wood, 0, -0.045, 0);
-    const cloth = mat(pick(tones), 1);
-    // a garment seen side-on: neck, sloping shoulders, body widening a
-    // little to the hem, with soft edges (a prop, not a product part)
-    const hw = gw / 2,
-      top = -0.05,
-      hem = top - len;
-    const sil = new THREE.Shape();
-    sil.moveTo(-0.035, top);
-    sil.lineTo(0.035, top);
-    sil.quadraticCurveTo(hw * 0.7, top - 0.012, hw, top - 0.05);
-    sil.lineTo(hw * 0.96, top - 0.11);
-    sil.lineTo(hw * 0.9, hem + 0.01);
-    sil.quadraticCurveTo(0, hem - 0.012, -hw * 0.9, hem + 0.01);
-    sil.lineTo(-hw * 0.96, top - 0.11);
-    sil.lineTo(-hw, top - 0.05);
-    sil.quadraticCurveTo(-hw * 0.7, top - 0.012, -0.035, top);
-    const body = new THREE.ExtrudeGeometry(sil, {
-      depth: thick,
-      bevelEnabled: true,
-      bevelThickness: 0.006,
-      bevelSize: 0.006,
-      bevelSegments: 2,
-      curveSegments: 8,
-    });
-    body.translate(0, 0, -thick / 2);
-    body.rotateY(Math.PI / 2); // silhouette across the depth of the rack
-    put(g, body, cloth, 0, 0, 0);
-    x += R(0.07, 0.11);
+  // wardrobe tones: off-white, oatmeal, greys, navy, denim, olive, camel, black
+  const tones = [0xe9e6df, 0xd8cfbf, 0xb9b6b0, 0x7d7f84, 0x2c3446, 0x4d6385, 0x5b5f4a, 0xa98660, 0x26272a, 0xc9d3dc];
+  const hangerTones = [0xb08a5a, 0x8a6a45, 0x2a2a2c];
+  const wire = new THREE.MeshStandardMaterial({ color: 0xc9cdd1, roughness: 0.35, metalness: 0.7 });
+  const cloth = (c, thickKnit) => {
+    const col = new THREE.Color(c);
+    const m = new THREE.MeshStandardMaterial({ color: col, roughness: 1, metalness: 0, side: THREE.DoubleSide });
+    m.bumpMap = weaveTexture();
+    m.bumpScale = thickKnit ? 0.004 : 0.0018;
+    return m;
+  };
+  const n = Math.max(3, Math.round((w - 0.2) / R(0.085, 0.11)));
+  let x = -w / 2 + R(0.1, 0.15);
+  for (let i = 0; i < n && x < w / 2 - 0.1; i++) {
+    const kind = pick(['shirt', 'shirt', 'jacket', 'knit', 'coat', 'top']);
+    const gw = Math.min(d - 0.1, kind === 'jacket' || kind === 'coat' ? R(0.42, 0.46) : R(0.37, 0.42));
+    const hw = gw / 2;
+    const lenK = { shirt: R(0.6, 0.72), top: R(0.48, 0.58), knit: R(0.55, 0.66), jacket: R(0.66, 0.76), coat: R(0.95, 1.1) }[kind];
+    const len = Math.min(maxLen * 0.96, lenK);
+    if (len < 0.28) {
+      x += 0.08;
+      continue;
+    }
+    const thick = kind === 'coat' ? R(0.03, 0.04) : kind === 'jacket' || kind === 'knit' ? R(0.024, 0.032) : R(0.012, 0.018);
+    const g = sub(x, rodY, 0, R(-0.07, 0.07));
+    const hangerY = -0.058;
+    // hook: a wire up from the hanger and over the bar
+    const hook = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, hangerY, 0),
+      new THREE.Vector3(0, -0.02, 0),
+      new THREE.Vector3(0, 0.006, 0.012),
+      new THREE.Vector3(0, 0.018, 0),
+      new THREE.Vector3(0, 0.004, -0.016),
+    ]);
+    put(g, new THREE.TubeGeometry(hook, 16, 0.0016, 6), wire, 0, 0, 0);
+    // hanger: a shallow arch from shoulder to shoulder
+    const drop = kind === 'coat' || kind === 'jacket' ? 0.05 : 0.06;
+    const arch = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, hangerY - drop, -hw + 0.01),
+      new THREE.Vector3(0, hangerY - drop * 0.35, -hw * 0.5),
+      new THREE.Vector3(0, hangerY, 0),
+      new THREE.Vector3(0, hangerY - drop * 0.35, hw * 0.5),
+      new THREE.Vector3(0, hangerY - drop, hw - 0.01),
+    ]);
+    const hangerMat = new THREE.MeshStandardMaterial({ color: pick(hangerTones), roughness: 0.55, metalness: 0 });
+    put(g, new THREE.TubeGeometry(arch, 20, 0.006, 8), hangerMat, 0, 0, 0);
+    // body
+    const m = cloth(pick(tones), kind === 'knit');
+    const flare = kind === 'coat' ? 1.08 : kind === 'top' ? 0.94 : 1.0;
+    const halfW = (v) => hw * (0.2 + 0.8 * Math.min(1, v / 0.06)) * (1 + (flare - 1) * v) * (v > 0.1 ? 0.97 : 1);
+    const halfT = (v) => thick * (0.55 + 0.45 * Math.min(1, v / 0.12)) * (1 + 0.5 * v);
+    const body = garmentGeometry(len, halfW, halfT, 5 + Math.floor(rng() * 3), drop, R(0, 6.28));
+    put(g, body, m, 0, hangerY + 0.006, 0);
+    // sleeves hang from the shoulder ends
+    if (kind !== 'top') {
+      const sl = Math.min(len * 0.92, kind === 'coat' ? 0.62 : 0.56);
+      [-1, 1].forEach((sd) => {
+        const sleeve = garmentGeometry(
+          sl,
+          (v) => (0.05 - 0.012 * v) * (0.3 + 0.7 * Math.min(1, v / 0.1)),
+          (v) => thick * 0.7 * (0.5 + 0.5 * Math.min(1, v / 0.1)),
+          3,
+          0.01,
+          R(0, 6.28)
+        );
+        const sm = put(g, sleeve, m, R(-0.004, 0.004), hangerY - drop + 0.004, sd * (hw - 0.03));
+        sm.rotation.x = sd * R(0.04, 0.1);
+      });
+    }
+    x += thick * 2 + R(0.045, 0.07);
   }
 }
 
@@ -7118,11 +7272,25 @@ function BoothSimulator() {
     let newX = floorPt.x + drag.offsetX;
     let newZ = floorPt.z + drag.offsetZ;
     const dragged = productsRef.current.find((p) => p.instanceId === drag.instanceId);
+    let guide = null;
     if (dragged) {
-      const c = clampToBooth({ ...dragged, position: { x: newX, z: newZ } }, booth.width, booth.depth, isRoom(booth));
+      const room = isRoom(booth);
+      // inside the booth first, so a pointer far past a wall still snaps
+      const c0 = clampToBooth({ ...dragged, position: { x: newX, z: newZ } }, booth.width, booth.depth, room);
+      newX = c0.x;
+      newZ = c0.z;
+      if (!e.altKey) {
+        // catch on walls and neighbours (hold Alt to move freely)
+        const others = productsRef.current.filter((q) => q.instanceId !== drag.instanceId);
+        guide = snapPosition(dragged, newX, newZ, others, booth.width, booth.depth, room);
+        newX = guide.x;
+        newZ = guide.z;
+      }
+      const c = clampToBooth({ ...dragged, position: { x: newX, z: newZ } }, booth.width, booth.depth, room);
       newX = c.x;
       newZ = c.z;
     }
+    showSnapGuides(guide);
     // live mesh update for smoothness
     const mesh = meshMapRef.current.get(drag.instanceId);
     if (mesh) {
@@ -7152,6 +7320,7 @@ function BoothSimulator() {
         );
       }
       dragRef.current = null;
+      showSnapGuides(null);
       if (controlsRef.current) controlsRef.current.enabled = true;
     }
   };
@@ -7546,6 +7715,108 @@ function BoothSimulator() {
 
   // keep the ref pointing at the latest saveDesign (closes over current state)
   saveDesignRef.current = saveDesign;
+
+  /* thin blue lines on the floor where a dragged product has caught */
+  const snapGuideRef = useRef(null);
+  const showSnapGuides = (g) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (!snapGuideRef.current) {
+      const mk = () => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(1, 1),
+          new THREE.MeshBasicMaterial({ color: 0x2f7df6, transparent: true, opacity: 0.9, depthTest: false })
+        );
+        m.rotation.x = -Math.PI / 2;
+        m.renderOrder = 999;
+        m.visible = false;
+        scene.add(m);
+        return m;
+      };
+      snapGuideRef.current = { x: mk(), z: mk() };
+    }
+    const { x: gx, z: gz } = snapGuideRef.current;
+    const w = booth.width * MM_TO_M,
+      d = booth.depth * MM_TO_M;
+    gx.visible = !!g && g.lineX !== null;
+    gz.visible = !!g && g.lineZ !== null;
+    if (gx.visible) {
+      gx.scale.set(0.008, d, 1);
+      gx.position.set(g.lineX, 0.006, 0);
+    }
+    if (gz.visible) {
+      gz.scale.set(w, 0.008, 1);
+      gz.position.set(0, 0.006, g.lineZ);
+    }
+  };
+
+  /* ---------- undo / redo ----------
+     Every change to the products or the booth is a step. Changes that
+     come in a burst (dragging a level, typing a size) count as one.   */
+  const histRef = useRef({ past: [], future: [], last: null, lastT: 0, skip: false });
+  useEffect(() => {
+    if (BUYER_MODE) return;
+    const h = histRef.current;
+    const snap = { products, booth };
+    if (h.skip) {
+      h.skip = false;
+    } else if (h.last && (h.last.products !== products || h.last.booth !== booth)) {
+      const now = Date.now();
+      if (now - h.lastT > 400) {
+        h.past.push(h.last);
+        if (h.past.length > 100) h.past.shift();
+      }
+      h.lastT = now;
+      h.future = [];
+    }
+    h.last = snap;
+  }, [products, booth]);
+  const stepHistory = useCallback((dir) => {
+    const h = histRef.current;
+    const from = dir < 0 ? h.past : h.future;
+    const to = dir < 0 ? h.future : h.past;
+    if (!from.length || !h.last) return;
+    const target = from.pop();
+    to.push(h.last);
+    h.skip = true;
+    h.lastT = 0;
+    setProducts(target.products);
+    setBooth(target.booth);
+    setSelectedId((id) => (target.products.some((p) => p.instanceId === id) ? id : null));
+  }, []);
+
+  /* ---------- keyboard shortcuts (booth and room layouts) ----------
+     Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo, Ctrl/Cmd+D duplicate,
+     Delete remove, R turn 90, arrows nudge 10 mm (Shift: 100 mm, snapping
+     off), Esc deselect. Ignored while typing in a field.              */
+  const keyActionsRef = useRef({});
+  keyActionsRef.current = { stepHistory, deleteSelected, duplicateSelected, rotateSelected, updateSelected, selected: products.find((p) => p.instanceId === selectedId) };
+  useEffect(() => {
+    if (BUYER_MODE) return undefined;
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      const a = keyActionsRef.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      let done = true;
+      if (mod && k === 'z') a.stepHistory(e.shiftKey ? 1 : -1);
+      else if (mod && k === 'y') a.stepHistory(1);
+      else if (mod && k === 'd' && a.selected) a.duplicateSelected();
+      else if (!mod && (k === 'delete' || k === 'backspace') && a.selected) a.deleteSelected();
+      else if (!mod && k === 'r' && a.selected) a.rotateSelected();
+      else if (!mod && k === 'escape') setSelectedId(null);
+      else if (!mod && k.startsWith('arrow') && a.selected) {
+        const step = (e.shiftKey ? 100 : 10) * MM_TO_M;
+        const dx = k === 'arrowleft' ? -step : k === 'arrowright' ? step : 0;
+        const dz = k === 'arrowup' ? -step : k === 'arrowdown' ? step : 0;
+        a.updateSelected({ position: { x: a.selected.position.x + dx, z: a.selected.position.z + dz } });
+      } else done = false;
+      if (done) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Ctrl+S / Cmd+S → Save Design (same as the button). Bound once on mount.
   // We intercept the browser's "save page" default and call saveDesign via
