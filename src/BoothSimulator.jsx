@@ -6521,6 +6521,68 @@ export {
   loadPropModels,
 };
 
+/* ---------- catalogue sizes ----------
+   The sizes that can actually be ordered, per product: the option lists of
+   the Korean store (speedrack.kr, December 2026) plus the one export size
+   the store does not carry (1200 x 450, from the ERP item master). The
+   depths on offer depend on the width. Products without an entry here
+   (cabinet, perforated rolling shelf and trolley, MAX 200, exhibition
+   items) keep their full sizeOptions. The buyer screen is not affected. */
+const stepList = (a, b, step = 100) => Array.from({ length: Math.floor((b - a) / step) + 1 }, (_, i) => a + i * step);
+const upToWidth = (list) => (w) => list.filter((d) => d <= w);
+const withExport = (fn) => (w) => (w === 1200 ? [...fn(w), 450].sort((a, b) => a - b) : fn(w));
+const HH_HEIGHTS = stepList(600, 2100, 150);
+const SP_HEIGHTS = [600, 750, 900, 1200, 1350, 1500, 1650, 1800, 1950, 2100, 2400];
+const SIZE_CATALOG = {
+  hh_shelf: { width: stepList(300, 1200), depth: withExport(upToWidth([300, 400, 500, 600, 700])), height: HH_HEIGHTS },
+  hh_garment: { width: stepList(400, 1200), depth: withExport(() => [400, 500, 600]), height: stepList(900, 2100, 150) },
+  hh_slim: {
+    width: [200, 300, 400, 600],
+    depth: (w) => [300, 400, 500, 600, 800, 1000].filter((d) => d >= w),
+    height: HH_HEIGHTS,
+  },
+  hh_open: { width: stepList(300, 1200), depth: upToWidth([300, 400, 500, 600]), height: stepList(900, 2100, 150) },
+  // the steel drawers only fit an 800 wide frame
+  hh_drawer: { width: [800], depth: () => [500, 600], height: [1950, 2100] },
+  hh_rolling: { width: stepList(400, 1200), depth: withExport(upToWidth([400, 500, 600])), height: stepList(600, 1800, 150) },
+  hh_pegboard: { width: [400, 600, 800], depth: () => [400], height: HH_HEIGHTS },
+  hh_trolley: { width: stepList(400, 1200), depth: () => [400], height: [600, 750, 900] },
+  sp_shelf: {
+    width: [...stepList(300, 1200), 1500],
+    depth: withExport(upToWidth([300, 400, 500, 600, 700])),
+    height: SP_HEIGHTS,
+  },
+  sp_washer: { width: stepList(700, 1200), depth: upToWidth(stepList(400, 900)), height: [1500, 1800, 2100, 2400] },
+  sp_slim: {
+    width: [200, 300, 400, 500],
+    depth: (w) => (w === 200 ? [200, 300, 400, 500, 600, 800, 1000] : stepList(w, 1000)),
+    height: [330, ...SP_HEIGHTS],
+  },
+  sp_open: { width: stepList(300, 1200), depth: upToWidth([300, 400, 500, 600]), height: SP_HEIGHTS.filter((h) => h >= 900) },
+  sp_garment: { width: stepList(400, 1200), depth: () => [400, 500, 600], height: [1800, 1950, 2100] },
+  sp_rolling: { width: stepList(400, 1200), depth: upToWidth([400, 500, 600]), height: SP_HEIGHTS.filter((h) => h <= 1800) },
+};
+const nearestOf = (list, v) => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+// the sizes on offer for a product at a given width
+function catalogOf(tpl, width) {
+  const c = SIZE_CATALOG[tpl.id];
+  if (!c) return tpl.sizeOptions;
+  return { width: c.width, depth: c.depth(c.width.includes(width) ? width : nearestOf(c.width, width)), height: c.height };
+}
+// the lists for the size selectors; a size saved before the catalogue stays selectable
+function sizeChoices(tpl, p) {
+  const base = catalogOf(tpl, p.width);
+  const keep = (list, v) => (list.includes(v) ? list : [...list, v].sort((a, b) => a - b));
+  return { width: keep(base.width, p.width), depth: keep(base.depth, p.depth), height: keep(base.height, p.height) };
+}
+const fitDepth = (tpl, width, depth) => nearestOf(catalogOf(tpl, width).depth, depth);
+function fitToCatalog(tpl, size) {
+  if (!SIZE_CATALOG[tpl.id]) return size;
+  const width = nearestOf(SIZE_CATALOG[tpl.id].width, size.width);
+  const o = catalogOf(tpl, width);
+  return { width, depth: nearestOf(o.depth, size.depth), height: nearestOf(o.height, size.height) };
+}
+
 /* ---------- Quick setup ----------
    For a customer inquiry: paste the message, the sizes in it are read out
    and matched to catalogue sizes, and the units are stood along the walls
@@ -6531,12 +6593,7 @@ const QS_TYPES = [
   { id: 'hh_shelf', label: 'Shelf' },
 ];
 const qsTpl = (id) => PRODUCT_LIBRARY.find((t) => t.id === id);
-function qsOptions(id) {
-  const o = qsTpl(id).sizeOptions;
-  // the steel drawers only fit an 800 wide frame, 500 or 600 deep
-  if (id === 'hh_drawer') return { width: [800], depth: [500, 600], height: [1950, 2100] };
-  return o;
-}
+const qsOptions = (id, width) => catalogOf(qsTpl(id), width);
 // largest catalogue size whose real outside size still fits the asked size
 function qsFit(mm, options, outer) {
   const ok = options.filter((o) => outer(o) <= mm + 0.5);
@@ -6641,13 +6698,14 @@ function qsGuess(text) {
 let qsRowSeq = 0;
 function qsRow(id, want, hint) {
   const tpl = qsTpl(id);
-  const o = qsOptions(id);
   const w = want || {};
-  const pick = (v, list, def, outer) => (v ? qsFit(v, list, outer) : list.includes(def) ? def : list[list.length - 1]);
+  const pick = (v, list, def, outer) => (v ? qsFit(v, list, outer) : nearestOf(list, def));
+  const width = pick(w.width, qsOptions(id, tpl.defaultSize.width).width, tpl.defaultSize.width, hhOuterMM);
+  const o = qsOptions(id, width);
   const row = {
     key: ++qsRowSeq,
     id,
-    width: pick(w.width, o.width, tpl.defaultSize.width, hhOuterMM),
+    width,
     depth: pick(w.depth, o.depth, tpl.defaultSize.depth, hhOuterMM),
     height: pick(w.height, o.height, id === 'hh_drawer' ? 1950 : tpl.defaultSize.height, (h) => h + HH_CAP_RISE),
     tier: tpl.defaultTier,
@@ -6867,7 +6925,7 @@ function QuickSetup({ booth, hasProducts, onApply, onClose }) {
             <div className="space-y-2">
               {rows.map((r) => {
                 const tpl = qsTpl(r.id);
-                const o = qsOptions(r.id);
+                const o = qsOptions(r.id, r.width);
                 const outer = hhOuterSize({ productId: r.id, width: r.width, depth: r.depth, height: r.height });
                 const over =
                   r.want &&
@@ -6890,7 +6948,18 @@ function QuickSetup({ booth, hasProducts, onApply, onClose }) {
                       {['width', 'depth', 'height'].map((k) => (
                         <div key={k}>
                           <div className={cap}>{tr(k === 'width' ? 'Width' : k === 'depth' ? 'Depth' : 'Height')}</div>
-                          <select value={r[k]} onChange={(e) => setRow(r.key, { [k]: +e.target.value })} className={sel}>
+                          <select
+                            value={r[k]}
+                            onChange={(e) =>
+                              setRow(
+                                r.key,
+                                k === 'width'
+                                  ? { width: +e.target.value, depth: fitDepth(tpl, +e.target.value, r.depth) }
+                                  : { [k]: +e.target.value }
+                              )
+                            }
+                            className={sel}
+                          >
                             {o[k].map((v) => (
                               <option key={v} value={v}>
                                 {v}
@@ -7901,9 +7970,7 @@ function BoothSimulator() {
         instanceId: id,
         productId: tpl.id,
         name: tpl.name,
-        width: tpl.defaultSize.width,
-        depth: tpl.defaultSize.depth,
-        height: tpl.defaultSize.height,
+        ...fitToCatalog(tpl, tpl.defaultSize),
         tier: tpl.defaultTier,
         ...(tpl.defaultDrawers ? { drawers: tpl.defaultDrawers } : {}),
         frameColor: tpl.frameColors[0],
@@ -9266,19 +9333,19 @@ function PropertyPanel({
         <SizeSelect
           label={tr('Width')}
           value={product.width}
-          options={tpl.sizeOptions.width}
-          onChange={(v) => update({ width: v })}
+          options={sizeChoices(tpl, product).width}
+          onChange={(v) => update({ width: v, depth: fitDepth(tpl, v, product.depth) })}
         />
         <SizeSelect
           label={tr('Depth')}
           value={product.depth}
-          options={tpl.sizeOptions.depth}
+          options={sizeChoices(tpl, product).depth}
           onChange={(v) => update({ depth: v })}
         />
         <SizeSelect
           label={tr('Height')}
           value={product.height}
-          options={tpl.sizeOptions.height}
+          options={sizeChoices(tpl, product).height}
           onChange={(v) => update({ height: v, tier: fitTier(tpl, { ...product, height: v }) })}
         />
         {tpl.tierOptions.length > 1 && (
