@@ -1487,6 +1487,33 @@ const KO = {
   "Save": "저장",
   "Design library": "디자인 보관함",
   "Open JSON file": "JSON 파일 열기",
+  "Quick setup": "빠른 배치",
+  "Paste an inquiry or type sizes, and the units are stood along the walls of a room": "문의 내용을 붙여넣거나 치수를 입력하면 방 벽을 따라 제품을 세워 줍니다",
+  "1. Inquiry (optional)": "1. 고객 문의 (선택)",
+  "Paste the customer message here. Sizes such as 114 in x 55 in or 84\" H x 28\" W are read out.": "고객 문의를 여기에 붙여넣으세요. 114 in x 55 in, 84\" H x 28\" W 같은 치수를 읽어 냅니다.",
+  "Read sizes": "치수 읽기",
+  "Found": "찾은 치수",
+  "room size": "방 크기로 반영",
+  "unit size": "제품 크기로 반영",
+  "not used": "반영 안 함",
+  "No sizes found. Type them below.": "치수를 찾지 못했습니다. 아래에 직접 입력하세요.",
+  "2. Room (inside size)": "2. 방 (안쪽 치수)",
+  "Wall width": "벽 폭",
+  "Ceiling height": "천장 높이",
+  "3. Units, in order from the left of the back wall": "3. 제품 (뒷벽 왼쪽부터 순서대로)",
+  "Type": "종류",
+  "Garment rack": "행거",
+  "Drawer rack": "서랍 행거",
+  "Qty": "수량",
+  "Remove": "삭제",
+  "Outside size": "실제 외곽",
+  "asked": "요청",
+  "larger than asked": "요청보다 큼",
+  "Add a unit": "제품 추가",
+  "side walls": "옆벽",
+  "unit(s) do not fit along the walls": "개가 벽에 들어가지 않습니다",
+  "Replaces the current layout. Ctrl+Z brings it back.": "현재 배치를 대체합니다. Ctrl+Z로 되돌릴 수 있습니다.",
+  "Lay out": "배치하기",
   "Current view (PNG)": "현재 화면 (PNG)",
   "Front, top and 45° (3 PNGs)": "정면·위·45° (PNG 3장)",
   "Layout file (JSON)": "레이아웃 파일 (JSON)",
@@ -6494,6 +6521,476 @@ export {
   loadPropModels,
 };
 
+/* ---------- Quick setup ----------
+   For a customer inquiry: paste the message, the sizes in it are read out
+   and matched to catalogue sizes, and the units are stood along the walls
+   of a room. Rule based; nothing leaves the browser.                    */
+const QS_TYPES = [
+  { id: 'hh_garment', label: 'Garment rack' },
+  { id: 'hh_drawer', label: 'Drawer rack' },
+  { id: 'hh_shelf', label: 'Shelf' },
+];
+const qsTpl = (id) => PRODUCT_LIBRARY.find((t) => t.id === id);
+function qsOptions(id) {
+  const o = qsTpl(id).sizeOptions;
+  // the steel drawers only fit an 800 wide frame, 500 or 600 deep
+  if (id === 'hh_drawer') return { width: [800], depth: [500, 600], height: [1950, 2100] };
+  return o;
+}
+// largest catalogue size whose real outside size still fits the asked size
+function qsFit(mm, options, outer) {
+  const ok = options.filter((o) => outer(o) <= mm + 0.5);
+  return ok.length ? ok[ok.length - 1] : options[0];
+}
+const QS_UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 };
+function qsUnitOf(word, mark) {
+  if (mark) return /["”″]|''/.test(mark) ? 'in' : 'ft';
+  if (!word) return null;
+  const s = word.toLowerCase();
+  if (s === 'mm' || s === 'cm') return s;
+  if (s === 'm' || s.startsWith('met')) return 'm';
+  return s.startsWith('in') ? 'in' : 'ft';
+}
+function qsLabelOf(s) {
+  if (!s) return null;
+  const c = s.toLowerCase();
+  if (/^(w|wide|width|long|length|가로|폭|너비)$/.test(c)) return 'W';
+  if (/^(d|deep|depth|세로|깊이)$/.test(c)) return 'D';
+  return 'H';
+}
+/* Sizes written in a message: 114 in x 55 in, 84" H x 28" W, 9' 6", 2895 x 1397.
+   A number without a unit takes the unit of its neighbour in an "a x b" chain;
+   a chain with no unit at all is read as millimetres.                      */
+function qsReadSizes(text) {
+  const src = String(text || '').replace(/(\d),(\d{3})(?!\d)/g, '$1$2');
+  const re =
+    /(\d+(?:\.\d+)?)\s*(?:(mm|cm|meters?|metres?|m|inch(?:es)?|in|feet|foot|ft)(?![a-z])|(''|["”″]|['’′]))?\.?\s*(?:(wide|width|deep|depth|high|height|tall|long|length|w|d|h)(?![a-z]))?/gi;
+  const toks = [];
+  let m;
+  while ((m = re.exec(src))) {
+    const before = src.slice(Math.max(0, m.index - 14), m.index);
+    const pre = /(width|wide|length|가로|폭|너비|depth|deep|세로|깊이|height|high|높이|천장)\s*[:=]?\s*$/i.exec(before);
+    if (m.index && /[a-wyz_]/i.test(src[m.index - 1]) && !pre) continue; // part of a code or a word
+    toks.push({
+      v: parseFloat(m[1]),
+      unit: qsUnitOf(m[2], m[3]),
+      label: m[4] ? qsLabelOf(m[4]) : pre ? qsLabelOf(pre[1].replace(/높이|천장/, 'h')) : null,
+      s: m.index,
+      e: m.index + m[0].replace(/\s+$/, '').length,
+    });
+  }
+  // 9' 6" is one size
+  for (let i = 0; i < toks.length - 1; i++) {
+    const a = toks[i],
+      b = toks[i + 1];
+    if (a.unit === 'ft' && b.unit === 'in' && !a.label && /^\s*$/.test(src.slice(a.e, b.s))) {
+      toks.splice(i, 2, { ...b, v: a.v * 12 + b.v, s: a.s });
+    }
+  }
+  let chain = 0;
+  toks.forEach((t, i) => {
+    if (i && /^\s*(x|×|\*|by)\s*$/i.test(src.slice(toks[i - 1].e, t.s))) t.chain = toks[i - 1].chain;
+    else t.chain = ++chain;
+  });
+  for (let c = 1; c <= chain; c++) {
+    const g = toks.filter((t) => t.chain === c);
+    const u = (g.find((t) => t.unit) || {}).unit || (g.length > 1 && g.every((t) => t.v >= 200) ? 'mm' : null);
+    g.forEach((t) => {
+      if (!t.unit) t.unit = u;
+    });
+  }
+  return toks
+    .filter((t) => t.unit)
+    .map((t) => ({ mm: Math.round(t.v * QS_UNITS[t.unit]), label: t.label, chain: t.chain }))
+    .filter((t) => t.mm >= 100 && t.mm <= 30000);
+}
+/* What the sizes are most likely about: a room (anything over 1.5 m across)
+   or one unit, plus the kind of unit the words point to.                  */
+function qsGuess(text) {
+  const sizes = qsReadSizes(text);
+  const lab = (L) => (sizes.find((t) => t.label === L) || {}).mm;
+  let dims = { width: lab('W'), depth: lab('D'), height: lab('H') };
+  if (!dims.width && !dims.depth) {
+    const free = sizes.filter((t) => !t.label);
+    const first = free.find((t) => free.filter((o) => o.chain === t.chain).length > 1);
+    const g = first ? free.filter((o) => o.chain === first.chain) : [];
+    if (g.length === 2) dims = { ...dims, width: Math.max(g[0].mm, g[1].mm), depth: Math.min(g[0].mm, g[1].mm) };
+    else if (g.length > 2) dims = { width: g[0].mm, depth: g[1].mm, height: dims.height || g[2].mm };
+  }
+  const s = String(text || '').toLowerCase();
+  const type = /drawer|서랍/.test(s)
+    ? 'hh_drawer'
+    : /hang|garment|clothes|closet|wardrobe|행거|옷/.test(s)
+      ? 'hh_garment'
+      : /shel[fv]|rack|선반/.test(s)
+        ? 'hh_shelf'
+        : null;
+  const tier = /(\d)\s*-?\s*(tier|level|shelves|단)/.exec(s);
+  const drawers = /(\d)\s*drawers?/.exec(s);
+  const isRoomSize = Math.max(dims.width || 0, dims.depth || 0) > 1500;
+  const any = dims.width || dims.depth || dims.height;
+  return {
+    sizes,
+    room: any && isRoomSize ? dims : null,
+    item: any && !isRoomSize ? dims : null,
+    type,
+    tier: tier ? +tier[1] : null,
+    drawers: drawers ? +drawers[1] : null,
+  };
+}
+let qsRowSeq = 0;
+function qsRow(id, want, hint) {
+  const tpl = qsTpl(id);
+  const o = qsOptions(id);
+  const w = want || {};
+  const pick = (v, list, def, outer) => (v ? qsFit(v, list, outer) : list.includes(def) ? def : list[list.length - 1]);
+  const row = {
+    key: ++qsRowSeq,
+    id,
+    width: pick(w.width, o.width, tpl.defaultSize.width, hhOuterMM),
+    depth: pick(w.depth, o.depth, tpl.defaultSize.depth, hhOuterMM),
+    height: pick(w.height, o.height, id === 'hh_drawer' ? 1950 : tpl.defaultSize.height, (h) => h + HH_CAP_RISE),
+    tier: tpl.defaultTier,
+    drawers: tpl.defaultDrawers || null,
+    qty: 1,
+    want: want || null,
+  };
+  if (hint && hint.tier && tpl.tierOptions.includes(hint.tier)) row.tier = hint.tier;
+  if (hint && hint.drawers && tpl.drawerOptions && tpl.drawerOptions.includes(hint.drawers)) row.drawers = hint.drawers;
+  return row;
+}
+/* Stand the units along the walls: the back wall from the left corner, what
+   does not fit goes to the right wall and then the left wall in front of the
+   back row, and anything still left over waits in the middle of the room.  */
+function qsLayout(booth, room, rows, frameColor) {
+  const nextBooth = {
+    ...booth,
+    width: Math.round(room.width),
+    depth: Math.round(room.depth),
+    wallHeight: Math.round(room.height),
+    style: 'room',
+  };
+  const W = nextBooth.width * MM_TO_M,
+    D = nextBooth.depth * MM_TO_M;
+  const stamp = Date.now();
+  const list = [];
+  rows.forEach((r) => {
+    const tpl = qsTpl(r.id);
+    for (let i = 0; i < Math.max(0, Math.min(20, r.qty || 0)); i++)
+      list.push({
+        instanceId: `p_${stamp}_${list.length}`,
+        productId: tpl.id,
+        name: tpl.name,
+        width: r.width,
+        depth: r.depth,
+        height: r.height,
+        tier: r.tier,
+        ...(r.drawers ? { drawers: r.drawers } : {}),
+        frameColor: tpl.frameColors.includes(frameColor) ? frameColor : tpl.frameColors[0],
+        boardColor: tpl.boardColors[0],
+        position: { x: 0, z: 0 },
+        rotation: 0,
+        addOns: [],
+        showItems: false,
+      });
+  });
+  const EPS = 0.0005;
+  let x = -W / 2,
+    backDepth = 0,
+    backUsed = 0;
+  let rest = [];
+  const done = [];
+  list.forEach((p) => {
+    const { hw, hd } = footHalf(p, true);
+    if (!rest.length && x + hw * 2 <= W / 2 + EPS && hd * 2 <= D + EPS) {
+      done.push({ ...p, position: { x: x + hw, z: -D / 2 + hd } });
+      x += hw * 2;
+      backDepth = Math.max(backDepth, hd * 2);
+      backUsed += hw * 2;
+    } else rest.push(p);
+  });
+  let side = 0;
+  [
+    [90, 1],
+    [270, -1],
+  ].forEach(([rotation, dir]) => {
+    let z = -D / 2 + backDepth;
+    const still = [];
+    rest.forEach((p0) => {
+      const p = { ...p0, rotation };
+      const { hw, hd } = footHalf(p, true);
+      if (!still.length && z + hd * 2 <= D / 2 + EPS && hw * 2 <= W + EPS) {
+        done.push({ ...p, position: { x: dir * (W / 2 - hw), z: z + hd } });
+        z += hd * 2;
+        side += 1;
+      } else still.push(p0);
+    });
+    rest = still;
+  });
+  rest.forEach((p, i) => done.push({ ...p, position: { x: 0, z: Math.min(D / 2 - 0.3, 0.1 + i * 0.05) } }));
+  return {
+    booth: nextBooth,
+    products: done.map((p) => keepIn(p, nextBooth)),
+    backUsed: Math.round(backUsed / MM_TO_M),
+    side,
+    loose: rest.length,
+  };
+}
+function QsNum({ mm, unit, onChange }) {
+  const show = (v) => String(unit === 'in' ? +(v / 25.4).toFixed(1) : Math.round(v));
+  const [str, setStr] = useState(show(mm));
+  const typing = useRef(false);
+  useEffect(() => {
+    if (!typing.current) setStr(show(mm));
+  }, [mm, unit]);
+  return (
+    <input
+      type="number"
+      value={str}
+      onFocus={() => (typing.current = true)}
+      onBlur={() => {
+        typing.current = false;
+        setStr(show(mm));
+      }}
+      onChange={(e) => {
+        setStr(e.target.value);
+        const n = parseFloat(e.target.value);
+        if (n > 0) onChange(Math.round(unit === 'in' ? n * 25.4 : n));
+      }}
+      className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm bg-white"
+    />
+  );
+}
+function QuickSetup({ booth, hasProducts, onApply, onClose }) {
+  const [text, setText] = useState('');
+  const [unit, setUnit] = useState(booth.unit === 'mm' ? 'mm' : 'in');
+  const [room, setRoom] = useState({ width: booth.width, depth: booth.depth, height: booth.wallHeight });
+  const [frame, setFrame] = useState('white');
+  const [rows, setRows] = useState(() => [qsRow('hh_garment')]);
+  const [found, setFound] = useState(null);
+  const size = (mm) => (unit === 'in' ? `${(mm / 25.4).toFixed(1)} in` : `${Math.round(mm)} mm`);
+  const read = () => {
+    const g = qsGuess(text);
+    setFound(g);
+    if (g.room)
+      setRoom((r) => ({ width: g.room.width || r.width, depth: g.room.depth || r.depth, height: g.room.height || r.height }));
+    if (g.item) setRows([qsRow(g.type || 'hh_shelf', g.item, g)]);
+    else if (g.type) setRows((prev) => (prev.length === 1 && !prev[0].want ? [qsRow(g.type, null, g)] : prev));
+  };
+  const setRow = (key, patch) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const changeType = (r, id) =>
+    setRows((prev) => prev.map((o) => (o.key === r.key ? { ...qsRow(id, r.want), key: r.key, qty: r.qty } : o)));
+  const plan = qsLayout(booth, room, rows, frame);
+  const roomOk = room.width >= 500 && room.depth >= 400 && room.height >= 1000;
+  const sel = 'w-full border border-gray-300 rounded px-1.5 py-1.5 text-sm bg-white';
+  const cap = 'text-[11px] text-gray-500 mb-1';
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onMouseDown={onClose}>
+      <div
+        className="bg-white rounded-lg shadow-xl w-[680px] max-w-[94vw] max-h-[92vh] flex flex-col"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3 border-b" style={{ borderColor: UI_LINE }}>
+          <div className="text-sm font-semibold text-gray-900">{tr('Quick setup')}</div>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded border border-gray-300 overflow-hidden text-xs">
+              {['mm', 'in'].map((u) => (
+                <button
+                  key={u}
+                  onClick={() => setUnit(u)}
+                  className={`px-2 py-1 ${unit === u ? 'bg-gray-900 text-white' : 'bg-white text-gray-600'}`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+            <button onClick={onClose} className="p-1 rounded text-gray-500 hover:bg-gray-100">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+        <div className="px-5 py-4 overflow-y-auto space-y-5">
+          <div>
+            <div className="text-xs font-semibold text-gray-800 mb-1.5">{tr('1. Inquiry (optional)')}</div>
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={3}
+              placeholder={tr('Paste the customer message here. Sizes such as 114 in x 55 in or 84" H x 28" W are read out.')}
+              className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm"
+            />
+            <div className="flex items-center gap-3 mt-1.5">
+              <button
+                onClick={read}
+                disabled={!text.trim()}
+                className="text-xs font-medium px-3 py-1.5 rounded border border-gray-300 text-gray-800 hover:bg-gray-50 disabled:opacity-40"
+              >
+                {tr('Read sizes')}
+              </button>
+              {found && (
+                <div className="text-xs text-gray-600 min-w-0">
+                  {found.sizes.length
+                    ? `${tr('Found')}: ${found.sizes.map((t) => `${size(t.mm)}${t.label ? ' ' + t.label : ''}`).join(', ')} → ${
+                        found.room ? tr('room size') : found.item ? tr('unit size') : tr('not used')
+                      }`
+                    : tr('No sizes found. Type them below.')}
+                </div>
+              )}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-gray-800 mb-1.5">{tr('2. Room (inside size)')}</div>
+            <div className="grid grid-cols-4 gap-3">
+              {[
+                ['width', 'Wall width'],
+                ['depth', 'Depth'],
+                ['height', 'Ceiling height'],
+              ].map(([k, label]) => (
+                <div key={k}>
+                  <div className={cap}>
+                    {tr(label)} ({unit})
+                  </div>
+                  <QsNum mm={room[k]} unit={unit} onChange={(v) => setRoom((r) => ({ ...r, [k]: v }))} />
+                </div>
+              ))}
+              <div>
+                <div className={cap}>{tr('Frame color')}</div>
+                <select value={frame} onChange={(e) => setFrame(e.target.value)} className={sel}>
+                  <option value="white">{tr('White')}</option>
+                  <option value="black">{tr('Black')}</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-gray-800 mb-1.5">{tr('3. Units, in order from the left of the back wall')}</div>
+            <div className="space-y-2">
+              {rows.map((r) => {
+                const tpl = qsTpl(r.id);
+                const o = qsOptions(r.id);
+                const outer = hhOuterSize({ productId: r.id, width: r.width, depth: r.depth, height: r.height });
+                const over =
+                  r.want &&
+                  ((r.want.width && outer.width > r.want.width + 0.5) ||
+                    (r.want.depth && outer.depth > r.want.depth + 0.5) ||
+                    (r.want.height && outer.height > r.want.height + 0.5));
+                return (
+                  <div key={r.key} className="rounded border px-3 py-2" style={{ borderColor: UI_LINE, backgroundColor: UI_PANEL }}>
+                    <div className="grid gap-2 items-end" style={{ gridTemplateColumns: '1.5fr 1fr 1fr 1fr 0.9fr 0.7fr auto' }}>
+                      <div>
+                        <div className={cap}>{tr('Type')}</div>
+                        <select value={r.id} onChange={(e) => changeType(r, e.target.value)} className={sel}>
+                          {QS_TYPES.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {tr(t.label)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {['width', 'depth', 'height'].map((k) => (
+                        <div key={k}>
+                          <div className={cap}>{tr(k === 'width' ? 'Width' : k === 'depth' ? 'Depth' : 'Height')}</div>
+                          <select value={r[k]} onChange={(e) => setRow(r.key, { [k]: +e.target.value })} className={sel}>
+                            {o[k].map((v) => (
+                              <option key={v} value={v}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      <div>
+                        <div className={cap}>{tr(tpl.drawerOptions ? 'Drawers' : 'Levels')}</div>
+                        {tpl.drawerOptions ? (
+                          <select value={r.drawers} onChange={(e) => setRow(r.key, { drawers: +e.target.value })} className={sel}>
+                            {tpl.drawerOptions.map((v) => (
+                              <option key={v} value={v}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <select value={r.tier} onChange={(e) => setRow(r.key, { tier: +e.target.value })} className={sel}>
+                            {tpl.tierOptions.map((v) => (
+                              <option key={v} value={v}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      <div>
+                        <div className={cap}>{tr('Qty')}</div>
+                        <input
+                          type="number"
+                          min="1"
+                          max="20"
+                          value={r.qty}
+                          onChange={(e) => setRow(r.key, { qty: Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0)) })}
+                          className={sel}
+                        />
+                      </div>
+                      <button
+                        onClick={() => setRows((prev) => prev.filter((x) => x.key !== r.key))}
+                        disabled={rows.length < 2}
+                        className="p-1.5 rounded text-gray-500 hover:bg-white disabled:opacity-30"
+                        title={tr('Remove')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="text-[11px] mt-1.5 text-gray-500">
+                      {tr('Outside size')}: {size(outer.width)} x {size(outer.depth)} x {size(outer.height)}
+                      {r.want && (
+                        <span className={over ? 'text-amber-700' : ''}>
+                          {' · '}
+                          {tr('asked')}: {r.want.width ? size(r.want.width) : '-'} x {r.want.depth ? size(r.want.depth) : '-'} x{' '}
+                          {r.want.height ? size(r.want.height) : '-'}
+                          {over ? ` (${tr('larger than asked')})` : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              onClick={() => setRows((prev) => [...prev, { ...prev[prev.length - 1], key: ++qsRowSeq, qty: 1, want: null }])}
+              className="mt-2 inline-flex items-center gap-1 text-xs text-gray-700 hover:text-gray-900"
+            >
+              <Plus className="w-3.5 h-3.5" /> {tr('Add a unit')}
+            </button>
+          </div>
+        </div>
+        <div className="px-5 py-3 border-t flex items-center gap-3" style={{ borderColor: UI_LINE }}>
+          <div className="text-xs text-gray-600 flex-1 min-w-0">
+            <div>
+              {tr('Back wall')}: {size(plan.backUsed)} / {size(room.width)}
+              {plan.side ? ` · ${tr('side walls')}: ${plan.side}` : ''}
+            </div>
+            {plan.loose > 0 && (
+              <div className="text-amber-700 inline-flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" /> {plan.loose} {tr('unit(s) do not fit along the walls')}
+              </div>
+            )}
+            {hasProducts && <div className="text-gray-500">{tr('Replaces the current layout. Ctrl+Z brings it back.')}</div>}
+          </div>
+          <button onClick={onClose} className="text-xs px-3 py-1.5 rounded text-gray-700 hover:bg-gray-100">
+            {tr('Cancel')}
+          </button>
+          <button
+            onClick={() => onApply(plan)}
+            disabled={!roomOk || !plan.products.length}
+            className="text-xs font-medium px-4 py-1.5 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
+          >
+            {tr('Lay out')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function BoothSimulator() {
   // ----- state -----
   const [booth, setBooth] = useState(BUYER_MODE ? {
@@ -6548,6 +7045,7 @@ function BoothSimulator() {
   // shared library: which saved item the current work came from
   const [cloudId, setCloudId] = useState(null);
   const [showCloud, setShowCloud] = useState(false);
+  const [showQuick, setShowQuick] = useState(false);
   // buyer app: the shared list and the buyer (folder) being worked on
   const buyerLib = useCloudList('buyer', BUYER_MODE);
   const [buyerFolder, setBuyerFolder] = useState(null);
@@ -8187,6 +8685,16 @@ function BoothSimulator() {
           />
 
           <div className="flex items-center gap-1.5 justify-end">
+            <button
+              onClick={() => {
+                setShowQuick(true);
+                setOpenMenu(null);
+              }}
+              title={tr('Paste an inquiry or type sizes, and the units are stood along the walls of a room')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded border border-gray-300 text-gray-800 bg-white hover:bg-gray-50"
+            >
+              <Grid3x3 className="w-3.5 h-3.5" /> {tr('Quick setup')}
+            </button>
             <MenuButton
               open={openMenu === 'designs'}
               onToggle={() => setOpenMenu(openMenu === 'designs' ? null : 'designs')}
@@ -8652,6 +9160,19 @@ function BoothSimulator() {
           setCurrentId={setCloudId}
           onClose={() => setShowCloud(false)}
           localImport={localImport}
+        />
+      )}
+      {showQuick && (
+        <QuickSetup
+          booth={booth}
+          hasProducts={products.length > 0}
+          onClose={() => setShowQuick(false)}
+          onApply={(plan) => {
+            setBooth(plan.booth);
+            setProducts(plan.products);
+            setSelectedId(null);
+            setShowQuick(false);
+          }}
         />
       )}
     </div>
