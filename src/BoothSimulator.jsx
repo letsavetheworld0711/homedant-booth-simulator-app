@@ -7060,6 +7060,791 @@ function QuickSetup({ booth, hasProducts, onApply, onClose }) {
   );
 }
 
+// HOMEDANT / exhibition planner. Millimetres in layout, metres in the host.
+const HD26 = (() => {
+  const globalThis = {};
+  /* HOMEDANT · booth-scale profiles (millimetres).
+   Source datums from the product studio v5.3 house6040.js, qa/cad53.json,
+   liftBeam.js and the original configurator's SP_SPEC / LR_SPEC.
+   Curves and punched returns are reduced for multi-unit booth previews. */
+(()=>{
+  'use strict';
+  const T=THREE, sides=[-1,1], cap=(a,b,c)=>Math.min(c,Math.max(a,b));
+  const isHouse=p=>!['classic','max'].includes(p.type);
+  const liftHeight=p=>p.type==='caster'?(p.w<=600&&p.d<=400?69:104):0;
+  function shelfSize(p){
+    const grow=k=>p.type==='classic'?12:p.type==='max'?0:k>=1200?22:20;
+    return {w:p.w+grow(p.w),d:p.d+grow(p.d),h:p.h+(['max','caster'].includes(p.type)?0:11)};
+  }
+  function shelfHeights(p){
+    const n=Math.max(1,Math.round(p.levels||5)), a=liftHeight(p);
+    const top=shelfSize(p).h, low=p.type==='classic'?103:p.type==='max'?117:a+123;
+    if(Array.isArray(p.heights)&&p.heights.length===n&&p.heights.every((v,i,b)=>
+        Number.isFinite(v)&&v>=a+(p.type==='max'?90:75)&&v<=top+0.01&&(!i||v-b[i-1]>=70)))return [...p.heights];
+    if(p.type==='house'&&n===5&&p.w===600&&p.d===400&&p.h===1500)return [101,461,821,1181.3,1511];
+    if(isHouse(p)&&p.type!=='hanger'&&!a&&n===5&&p.h===1800)return [123,545,967,1389,1811];
+    if(n===1)return [top];
+    const pitch=Math.floor((top-low)/30);
+    const limit=p.type==='hanger'&&n>=3?cap(4*(n-2),Math.round((p.h*.22-low)/30)+(n-3)*4,pitch-4):pitch;
+    return Array.from({length:n},(_,i)=>i===n-1?top:low+30*Math.round(limit*i/(p.type==='hanger'&&n>=3?n-2:n-1)));
+  }
+  const cCache=new Map(), profiles=new Map(), prototypeCache=new Map();
+  function color(hex,shade=1){
+    const key=hex+'/'+shade;
+    if(!cCache.has(key)) cCache.set(key,new T.Color(hex).multiplyScalar(shade));
+    return cCache.get(key);
+  }
+  function arc(x,y,r,a,b,n){
+    return Array.from({length:n+1},(_,i)=>{const f=(a+(b-a)*i/n)*Math.PI/180;return [x+r*Math.cos(f),y+r*Math.sin(f)]});
+  }
+  // Convert arbitrary cross sections to short strips. Each planar face keeps
+  // its own normal; roll-formed radii stay rounded when zooming in.
+  function triProfile(path){
+    const key=JSON.stringify(path);
+    if(!profiles.has(key))profiles.set(key,T.ShapeUtils.triangulateShape(path.map(([x,y])=>new T.Vector2(x,y)),[]));
+    return profiles.get(key);
+  }
+  const identity=(x,y,z)=>[x,y,z];
+  function batch(){
+    let P=[],C=[],U=[],I=[];
+    const put=(pt,c,uv)=>{P.push(...pt);C.push(c.r,c.g,c.b);if(uv)U.push(...uv)};
+    function tri(a,b,e,c){
+      const i=P.length/3;put(a,c);put(b,c);put(e,c);I.push(i,i+1,i+2);
+    }
+    function quad(a,b,e,f,c,uv){
+      const i=P.length/3;put(a,c,uv?.[0]);put(b,c,uv?.[1]);put(e,c,uv?.[2]);put(f,c,uv?.[3]);I.push(i,i+1,i+2,i,i+2,i+3);
+    }
+    function section(path,length,map,c){
+      const low=path.map(([x,y])=>map(x,y,0)),high=path.map(([x,y])=>map(x,y,length));
+      for(const [i,j,k] of triProfile(path)){
+        tri(low[k],low[j],low[i],c);tri(high[i],high[j],high[k],c);
+      }
+      for(let i=0,j=path.length-1;i<path.length;j=i++)quad(low[j],low[i],high[i],high[j],c);
+    }
+    function box(x,y,z,w,h,d,c,f=identity){
+      const a=w/2,b=h/2,e=d/2;
+      section([[-a,-e],[a,-e],[a,e],[-a,e]],h,(u,v,t)=>f(u+x,t+y-b,v+z),c);
+    }
+    function tube(x,y,z,r,length,c,axis='x',segments=16){
+      section(arc(0,0,r,0,360,segments).slice(0,-1),length,(u,v,t)=>axis==='x'?[x+t-length/2,y+u,z+v]:axis==='y'?[x+u,y+t-length/2,z+v]:[x+u,y+v,z+t-length/2],c);
+    }
+    function mesh(name,opts={}){
+      if(!I.length)return null;
+      const geo=new T.BufferGeometry();
+      geo.setAttribute('position', new T.Float32BufferAttribute(P,3));
+      geo.setAttribute('color',new T.Float32BufferAttribute(C,3));
+      if(U.length)geo.setAttribute('uv',new T.Float32BufferAttribute(U,2));
+      geo.setIndex(I);geo.computeVertexNormals();geo.computeBoundingBox();geo.computeBoundingSphere();
+      const m=new T.Mesh(geo,new T.MeshStandardMaterial({vertexColors:true,metalness:.085,roughness:.53,side:T.DoubleSide,...opts}));
+      m.name=name;m.castShadow=true;m.receiveShadow=true;return m;
+    }
+    return {tri,quad,box,tube,section,mesh};
+  }
+  // A warm, fine-pored laminate. Grain is long along the width of the shelf.
+  // Slits in the return bend have a narrow tail and flared mouth. The
+  // painted outer skin is continuous on HOUSE; only the Classic opens out.
+  function punched(B,map,h,lo,hi,rows,mid,c){
+    const q=(u,y)=>map(u,y);
+    function strip(y,Y,l,r,L=l,R=r){
+      B.quad(q(l,y),q(r,y),q(R,Y),q(L,Y),c);
+    }
+    let last=0;
+    for(let y=0;y+rows.at(-1)[0]<h;y+=30){
+      strip(last,y+rows[0][0],lo,hi);
+      for(let i=1;i<rows.length;i++){
+        const [a,l,r]=rows[i-1],[b,L,R]=rows[i];
+        strip(y+a,y+b,lo,l,lo,L);
+        if(mid){
+          strip(y+a,y+b,r,mid-r,R,mid-R);
+          strip(y+a,y+b,mid-l,hi,mid-L,hi);
+        }else strip(y+a,y+b,r,hi,R,hi);
+      }
+      last=y+rows.at(-1)[0];
+    }
+    strip(last,h,lo,hi);
+  }
+  const innerRows=[[3.5,20.85,22.1],[9,20.65,23.6],[17,17.85,23],[23.5,17.85,23],[24,18.35,22.5]];
+  const classicRows=[[4,13.6,20],[13.5,13.6,20],[16,10.1,23.5],[21.5,10.1,23.5],[23.9,13.4,20.2]];
+  const maxRows=[[7,16,26.1],[17.5,15.4,26.7],[22.4,17.2,24.9]];
+  const postProfile=[...arc(2,2,2,-135,-90,3),...arc(35,3,3,-90,90,9),...arc(35,3,2,90,-90,9),...arc(2,2,1,-90,-135,3)];
+  const seam=[[0,0],[37.05,0],[37.05,3],[35,4],[18,4],[18,5.45],[5.45,5.45],[5.45,18],[4,18],[4,35],[3,37.05],[0,37.05]];
+  const outline=(l,w)=>[[0,1.7],[.22,.87],[.87,.22],[1.7,0],[l-1.4,0],[l-.46,.36],[l,1.4],[l,w-1.2],[l-1.2,w],[w+.8,w],[w,w+.8],[w,l-1.2],[w-1.2,l],[1.4,l],[.36,l-.46],[0,l-1.4]];
+  const flange=[[0,3.1],[.3,2.8],[51.5,2.8],...arc(51.5,4.3,1.5,-90,0,4).slice(1),[53,14.7],[52.7,15],[51.6,15],[51.6,5],...arc(50.8,5,.8,0,-90,3).slice(1),[0,4.2]];
+  // Raised bead stamped into 53 mm crossbars: simplified sweep of the
+  // paired 5 × 8.828 × 2.8 mm support features from the production STL.
+  const bead=[[-4.414,0],[-3.43,.1],[-.78,2.8],[.78,2.8],[3.43,.1],[4.414,0]];
+  function build(p,datum){
+    const B=batch(), laminate=batch(), g=new T.Group(), o=shelfSize(p), wh=liftHeight(p);
+    const house=isHouse(p), classic=p.type==='classic', max=p.type==='max', real=house&&p.w===600&&p.d===400&&p.h===1500&&!wh;
+    const tone=p.color==='black'?0x303237:0xf4f3ef, steel=color(tone), inside=color(tone,.82), cavity=color(tone,.33), edge=color(tone,.72);
+    const capColor=color(tone,.94),joint=color(tone,p.color==='black'?.42:.67);
+    const x=real?307.2:o.w/2-(classic?2.4:max?0:.6), z=real?207.2:o.d/2-(classic?2.4:max?0:.6);
+    const base=wh+(real?7:11), postH=o.h-base-(real?4:0), split=postH>=1300;
+    g.name='HOMEDANT · '+p.type+' '+p.w+' × '+p.d;
+    g.userData={heights:[],pitch:30,outer:o,postLengths:split?[postH/2,postH/2]:[postH],liftBeams:0};
+    for(const sx of sides)for(const sz of sides){
+      const corner=(a,b,y)=>[sx*(x-a),y,sz*(z-b)];
+      if(house){
+        const pad=real?.25:.6;
+        for(const side of [false,true]){
+          const m=side?(u,v,y)=>corner(v,u,y):corner;
+          for(let k=0,n=split?2:1;k<n;k++){
+            const h=postH/n, start=base+h*k;
+            B.section(postProfile,h,(u,v,y)=>m(u,v,y+start),steel);
+            punched(B,(u,y)=>m(u,6,start+y),h,12.5,35,innerRows,49.8,inside);
+            B.quad(m(12.5,1.18,start),m(35,1.18,start),m(35,1.18,start+h),m(12.5,1.18,start+h),cavity);
+          }
+        }
+        if(split)B.section(seam,2,(u,v,y)=>corner(u-.24,v-.24,base+postH/2-1+y),joint);
+        const a=outline(38+pad*2,6+pad*2);
+        B.section(a,4.8,(u,v,y)=>corner(u-pad,v-pad,wh+y),capColor);
+        B.section(outline(37.5,6),base-wh-4.6,(u,v,y)=>corner(u+.25,v+.25,wh+y+4.7),inside);
+        B.section(a,4.6,(u,v,y)=>corner(u-pad,v-pad,o.h-4.6+y),capColor);
+
+      }else if(classic){
+        for(const side of [false,true]){
+          const m=side?(u,v,y)=>corner(v,u,y):corner;
+          punched(B,(u,y)=>m(u,0,base+y),postH,0,33.6,classicRows,0,steel);
+          B.quad(m(33.6,0,base),m(33.6,1.5,base),m(33.6,1.5,o.h),m(33.6,0,o.h),edge);
+        }
+        B.section(outline(39.6,6.5),20,(u,v,y)=>corner(u-2.4,v-2.4,y),capColor);
+        if(split)B.section(outline(35,3.5),3,(u,v,y)=>corner(u-.5,v-.5,base+postH/2-1.5+y),joint);
+      }else{
+        // MAX 200 channel. The two punched webs face the sides only.
+        B.box(sx*(x-28),13,sz*(z-25.5),56,26,51,edge);
+        B.box(sx*(x-28),o.h/2+11,sz*(z-11.2),45.3,o.h-22,1.6,steel);
+        for(const face of [5.35,50.65]){
+          punched(B,(u,y)=>corner(face,u+10.4,y+22),o.h-22,0,42.1,maxRows,0,steel);
+          B.box(sx*(x-face+(face<10?-4:4)),o.h/2+11,sz*(z-51.75),8,o.h-22,1.5,inside);
+        }
+      }
+    }
+    function board(y,finish,w,d,i){
+      const wood=color(WOOD_TOP_TINT),light=color(WHITE_TOP),dark=color(0x2b2b2c);
+      const A=w/2,D=d/2;
+      const top=finish==='wood'?wood:finish==='black'?dark:light, bottom=top===wood?light:wood;
+      const s=i*.183;
+      for(const [Y,t] of [[y,top],[y-9,bottom]]){
+        const q=t===wood?laminate:B;
+        q.quad([-A,Y,-D],[-A,Y,D],[A,Y,D],[A,Y,-D],t,
+          q===laminate?[[0,s],[0,s+d/460],[w/900,s+d/460],[w/900,s]]:null);
+      }
+      for(const sign of sides){
+        const band=top===dark?dark:((top===wood)===(sign>0)?color(0xb99369):color(WHITE_SIDE));
+        B.quad([-A,y,sign*D],[A,y,sign*D],[A,y-9,sign*D],[-A,y-9,sign*D],band);
+        B.quad([sign*A,y,D],[sign*A,y,-D],[sign*A,y-9,-D],[sign*A,y-9,D],band);
+      }
+    }
+    function rail(i,y,side,sign,basket,lift){
+      const half=side?z:x,wide=side?p.d:p.w;
+      const face=(side?p.w:p.d)/2+(classic?1.65:real?1:lift&&!side?1.5:side&&p.w>=1200?4.75:3.75);
+      // u is length along the plate, v points toward the shelf centre.
+      const map=(u,v,t)=>{
+        const a=sign*(face-v),Y=y-62+(basket?53-t:t)-(side&&real&&i===3?.3:0);
+        return side?[a,Y,u]:[u,Y,a];
+      };
+      const span=wide-(house?8:4), end=span/2-23;
+      B.section(flange,2*end,(t,v,u)=>map(u-end,v-2.8,t),steel);
+      for(const s of sides){
+        B.section([[0,2],[2,0],[23,0],[23,53],[13,53],[13,49.5],[5,49.5],[0,42.5]],1.4,
+          (u,t,v)=>map(s*(span/2-u),v,t),steel);
+        if(house)for(const dx of [10.1,17.3])for(const t of [5.5,35.5]){
+          B.section([[0,.6],[.5,0],[7.5,0],[8,.5],[8,2.8],[.4,2.8]],1.2,
+            (k,v,u)=>map(s*(span/2-dx+u),v-2.8,t+k),inside);
+        }
+        for(const centre of [9.5,39.5])B.section(bead,5,(k,v,u)=>map(s*(half-42.5)+(u-2.5),-v,centre+k),steel);
+      }
+    }
+    function reinforce(y){
+      // Reduced Z-section from the two 400/600 mm reinforcement STLs:
+      // 29.8 mm flange span, 1.2 mm sheet and 58.4 mm hook depth.
+      const profile=[[-15.9,-57.6],[-15.9,-56.4],[-1.4,-56.4],[-.6,-55.6],[-.6,-2.8],[0,-1.4],[1.4,-.8],[13.9,-.8],[13.9,-2],[1.4,-2],[.6,-2.8],[.6,-55.6],[0,-57],[-1.4,-57.6]];
+      B.section(profile,p.d-26,(u,t,v)=>[u,y-9+t,v-p.d/2+13],steel);
+      for(const sign of sides)B.section([[-13,-.8],[-8,-.8],[-1,-39],[0,-53],[1.5,-53],[1.5,-5],[3.5,-5],[3.5,-58.4],[-5,-58.4],[-13,-56]],
+        1.2,(u,v,t)=>[t-.6,y-9+v,sign*(p.d/2+u)],steel);
+      g.userData.liftBeams++;
+    }
+    for(const [i,y] of datum.entries()){
+      if(max){
+        const isEnd=i===0||i===datum.length-1, lip=isEnd?87:35;
+        B.box(0,y-1,0,p.w-103,2,p.d-24,steel);
+        for(const sign of sides){
+          B.box(0,y-lip/2,sign*(z-(isEnd?5.2:12)),p.w-(isEnd?8:103),lip,isEnd?10.4:2,steel);
+          B.box(sign*(x-52),y-18,0,2,35,p.d-24,inside);
+        }
+        g.userData.heights.push(y);
+      }else{
+        const basket=house&&(p.styles?.[i]??p.style)==='basket',lift=house&&!basket&&p.w===1200&&[400,600].includes(p.d);
+        const Y=y-(basket?51.6:0);
+        board(Y,p.boards?.[i]||p.board,p.w-(basket?4:0),p.d-(basket?4:0),i);
+        g.userData.heights.push(Y);
+        const next=datum[i+1];
+        const nextBasket=(p.styles?.[i+1]??p.style)==='basket';
+        const rise=p.type==='pegboard' && next!=null ? hhPerfFit((next-(nextBasket?53:62)-20-(Y-9))*.001) : 0;
+        for (const side of [false,true]) for (const s of sides) {
+          if (!rise || (!side && s===1)) {
+            rail(i,y,side,s,basket,lift);
+            continue;
+          }
+          // Native HOUSE perforated beam along the back and both ends of each bay.
+          const len=(side?o.d:o.w)-22.2, ph=rise*1000;
+          const plate=new T.Mesh(new T.PlaneGeometry(len,ph),hhPerfMaterial(len*.001,rise,frameHexOf(p.color),false));
+          const face=(side?o.w:o.d)/2-(HH.postT+HH.sheet/2)*1000;
+          plate.position.set(side?s*face:0,Y-10+ph/2,side?0:-face);
+          if(side)plate.rotation.y=-s*Math.PI/2;
+          plate.castShadow=plate.receiveShadow=true;
+          plate.userData.hhLevel=i;
+          g.add(plate);
+        }
+        if(lift)reinforce(y);
+      }
+    }
+    if(p.type==='hanger'){
+      const rod=g.userData.rodY=g.userData.heights.at(-1)-111;
+      B.tube(0,rod,0,12,p.w-12,color(0xb7b9bd),'x',20);
+      for(const s of sides){
+        B.box(s*(p.w/2-15),rod+50,0,12,104,24,steel);
+        B.tube(s*(p.w/2-15),rod,0,17,16,steel);
+      }
+    }
+    g.add(B.mesh('Frame · '+p.type));
+    const veneer=laminate.mesh('MDF · 9 mm reversible laminate',{map:makeWoodTexture(),roughness:.72,metalness:0});
+    if(veneer)g.add(veneer);
+    return g;
+  }
+  function makeShelf(p){
+    const h=shelfHeights(p),key=JSON.stringify([p.type,p.w,p.d,p.h,p.color,p.board,p.boards,p.style,p.styles,h]);
+    let proto=prototypeCache.get(key);
+    if(!proto){
+      proto=build(p,h);
+      if(prototypeCache.size>=22)prototypeCache.delete(prototypeCache.keys().next().value);
+      prototypeCache.set(key,proto);
+    }
+    const g=proto.clone();
+    g.children.forEach(m=>m.material=m.material.clone());
+    return g;
+  }
+  Object.assign(globalThis,{shelfSize,shelfHeights,makeShelf});
+})();
+
+;
+/* HOMEDANT exhibition planning • units mm, origin booth centre, audience at +Z */
+(function(root){
+'use strict';
+const catalog={
+ house: ['HOMEDANT HOUSE',900,400,1800,5,'hh_shelf'],
+ classic: ['HOMEDANT 오픈 선반',900,400,1800,5,'sp_shelf'],
+ max: ['MAX 200',1200,600,1800,5,'lr_shelf'],
+ hanger: ['HOUSE 행거',900,500,1800,3,'hh_garment'],
+ pegboard: ['HOUSE 타공 선반',900,400,1500,4,'hh_pegboard'],
+ caster: ['HOUSE 이동식',800,400,1000,3,'hh_rolling'],
+ counter: ['안내 데스크',1200,500,950,1,'ex_logo_table'],
+ table: ['상담 테이블',1500,800,750,1,'ex_table'],
+ chair: ['의자',460,490,810,1,'ex_chair'],
+ banner: ['배너 스탠드',800,300,2000,1,'ex_banner'],
+};
+const isShelf=p=>Object.hasOwn(catalog,p.type)&&catalog[p.type][4]>1;
+function outer(p){
+ if(!isShelf(p))return {w:p.w,d:p.d,h:p.h};
+ if(root.shelfSize)return root.shelfSize(p);
+ const add=n=>p.type==='classic'?12:p.type==='max'?0:n>=1200?22:20;
+ return {w:p.w+add(p.w),d:p.d+add(p.d),h:p.h+(['caster','max'].includes(p.type)?0:11)};
+}
+function foot(p){const b=outer(p);return p.r%180?{w:b.d,d:b.w,h:b.h}:b}
+function fits(p,b,items,gap=8){
+ const a=foot(p);
+ if(Math.abs(p.x)+a.w/2>b.w/2-5 || Math.abs(p.z)+a.d/2>b.d/2-5)return false;
+ return !items.some(q=>{if(q.id===p.id)return false; const c=foot(q);
+ return Math.abs(q.x-p.x)<(c.w+a.w)/2+gap&&Math.abs(q.z-p.z)<(c.d+a.d)/2+gap;});
+}
+function make(type,decor='home',variant=0,params={}){
+ const [name,w,d,h,levels]=catalog[type];
+ const color=decor==='home'||!isShelf({type})?'white':'black',board=decor==='home'?'wood':'white';
+ return {type,decor:isShelf({type})?decor:'none',variant,w,d,h,levels,color,board,x:0,z:0,r:0,...params};
+}
+const side=(b,s)=>b.shape==='inline'||(b.shape==='corner'&&s!==b.openSide);
+function generate(b){
+ let all=[],split=-b.w/2+b.w*b.split/100,light=b.density==='light',full=b.density==='full';
+ function add(p,x,z,r=0){
+    const q={...p,id:'p'+(all.length+1),x:Math.round(x),z:Math.round(z),r};
+    if(!fits(q,b,all,48))return false;all.push(q);return true;
+ }
+ for(const [index,zone,start,end] of [[0,b.left,-b.w/2,split],[1,b.right,split,b.w/2]]){
+  const width=end-start,home=zone==='home',store=zone==='warehouse';
+  const minSpace=light?205:full?62:125,margin=light?188:full?66:112;
+  const cap=Math.max(0,width-margin*2), gap=Math.min(minSpace,width*.12);
+  const sets=home?
+    [[600,900,900],[600,800,800],[900,900],[600,900],[600,800],[600,600],[1200],[900],[800],[600],[400]]:
+   store?[[1200,1200],[1200,900],[900,900],[900,700],[700,700],[1200],[900],[700],[600],[400]]:
+    [[900,900,800],[900,800,600],[900,900],[900,700],[800,600],[600,600],[1200],[900],[800],[600],[400]];
+  let chosen=sets.find(row=>row.reduce((s,v)=>s+v+22,0)+(row.length-1)*gap<=cap)||[Math.max(300,Math.min(600,Math.floor((width-50)/100)*100))];
+  if(light&&chosen.length>2)chosen=home?[900,900]:[1200,900];
+  const row=chosen.slice();
+  while(row.length<10){
+    const avail=cap-row.reduce((s,v)=>s+v+22+gap,0);
+    const extra=[1200,900,800,600].find(n=>n+22<=avail);
+    if(!extra||light)break;
+    row.push(extra);
+  }
+  if(index&&home)row.reverse();
+  const racks=row.map((w,i)=>{
+    let type='house',d=400,h=w===600?1500:1800;
+    if(store){
+     if([700,900,1200].includes(w)&&i%2===1){type='max';d=600;}
+     else if(w>=900)d=600;
+    }else if(home&&row.length>=3&&i===(index?0:row.length-1)&&w>=800){type='hanger';d=500;}
+    else if(!home&&i===1&&w<=900)type='pegboard';
+    return make(type,zone,i+index,{w,d,h,levels:type==='hanger'?3:5,board:home&&i!==1?'wood':store?'wood':'white'});
+  });
+  const free=width-racks.reduce((s,p)=>s+outer(p).w,0),step=free/(racks.length+1);
+  let x=start+step;
+  const back=-b.d/2+85;
+  let rear=back;
+  for(const p of racks){
+   const o=outer(p);add(p,x+o.w/2,back+o.d/2);x+=o.w+step;rear=Math.max(rear,back+o.d);
+  }
+  const canReturn=side(b,index?'right':'left');
+  const frontZ=b.d/2-(b.d>3400?300:170);
+  const fx=(index?end:start)+(index?-1:1)*Math.min(width*.44,960);
+  const reserve=b.counter&&index===1;
+  if(width>1460&&b.d>2180&&!light&&(!index||full||reserve)&&width*.55>=680){
+   const w=width>=2280?(reserve?1200:900):width>1870?800:600;
+   const p=reserve?make('counter',zone,0,{w,h:950}):make('caster',zone,index+2,{w,h:900,board:home?'wood':'white'});
+   const tx=reserve&&canReturn&&full?fx-120:fx;
+   if(Math.abs(tx-split)>w/2+410)add(p,tx,frontZ-outer(p).d/2);
+  }else if(reserve&&width>=1730&&b.d>2140){
+   const w=width>=2360?1200:800;
+   add(make('counter',zone,0,{w}),end-w/2-180,frontZ-250);
+  }
+  if(canReturn&&width>=1740&&(full||b.d>=4000)&&!light){
+   let z=rear+110;
+   for(let j=0;j<5;j++){
+    const w=full&&b.d<3500?800:900;
+    if(z+w+50>frontZ)break;
+    const p=make(store?'classic':'house',zone,j+3,{w,d:400,h:1500,levels:4});
+    if(!add(p,index?end-290:start+290,z+outer(p).w/2,index?270:90))break;
+    z+=outer(p).w+110;
+   }
+  }
+ }
+ return all;
+}
+root.HDPlan={generate,make,outer,foot,fits,isShelf,catalog,side};
+})(globalThis);
+
+;
+/* Display accessories. Millimetres. Each vignette fits the clear area between the real beams.
+   Bake transforms into one indexed, vertex-coloured mesh for the complete shelf. */
+function makeProps(item, heights) {
+  const T=THREE, out=new T.Group(), {w,d,h,type,decor}=item, v=Math.abs(item.variant|0)%6;
+  out.name='Merchandising';
+  if(!Array.isArray(heights)||!heights.length||!['home','warehouse','office'].includes(decor)) return out;
+  const pts=[], nrms=[], cols=[], indices=[], colors={}, pi=Math.PI;
+  const cube=new T.BoxGeometry(1,1,1), fillet=new T.BoxGeometry(1,1,1,3,3,3), cyl=new T.CylinderGeometry(1,1,1,18), orb=new T.SphereGeometry(1,10,7);
+  const P=new T.Matrix4(), M=new T.Matrix4(), N=new T.Matrix3(), V=new T.Vector3(), Q=new T.Quaternion(), E=new T.Euler();
+  function transform(m,x,y,z,a,b,c,rx=0,ry=0,rz=0){
+    m.compose(new T.Vector3(x,y,z), Q.setFromEuler(E.set(rx,ry,rz,'YXZ')),new T.Vector3(a,b,c));
+  }
+  function emit(g,hex,x,y,z,a,b,c,rx=0,ry=0,rz=0,r=0){
+    let C=colors[hex];
+    if(!C){ C=colors[hex]=new T.Color(hex); if(makeProps.linearColors!==false)C.convertSRGBToLinear(); }
+    const offset=pts.length/3,p=g.attributes.position,n=g.attributes.normal;
+    transform(M,x,y,z,r?1:a,r?1:b,r?1:c,rx,ry,rz); M.premultiply(P); N.getNormalMatrix(M);
+    r=Math.min(r,a*.48,b*.48,c*.48);
+    for(let i=0;i<p.count;i++){
+      let nx,ny,nz;
+      if(r){
+        const u=p.getX(i),t=p.getY(i),f=p.getZ(i);
+        V.set(Math.abs(u)>.4?Math.sign(u):0,Math.abs(t)>.4?Math.sign(t):0,Math.abs(f)>.4?Math.sign(f):0).normalize();
+        nx=V.x;ny=V.y;nz=V.z;
+        V.set(Math.sign(u)*(a/2-r)+nx*r,Math.sign(t)*(b/2-r)+ny*r,Math.sign(f)*(c/2-r)+nz*r);
+      } else V.fromBufferAttribute(p,i);
+      V.applyMatrix4(M);pts.push(V.x,V.y,V.z);
+      if(r) V.set(nx,ny,nz); else V.fromBufferAttribute(n,i);
+      V.applyNormalMatrix(N);nrms.push(V.x,V.y,V.z);cols.push(C.r,C.g,C.b);
+    }
+    if(g.index)for(const i of g.index.array)indices.push(i+offset);
+    else for(let i=0;i<p.count;i++)indices.push(i+offset);
+  }
+  const box=(C,x,y,z,a,b,c,r=0,rot=0)=>emit(r?fillet:cube,C,x,y,z,a,b,c,0,0,rot,r);
+  const disk=(C,x,y,z,r,H)=>emit(cyl,C,x,y,z,r,H,r);
+  const ball=(C,x,y,z,a,b,c,rx=0,ry=0,rz=0)=>emit(orb,C,x,y,z,a,b,c,rx,ry,rz);
+  function lathe(C,profile){
+    const g=new T.LatheGeometry(profile.map(q=>new T.Vector2(...q)),22);
+    emit(g,C,0,0,0,1,1,1);g.dispose();
+  }
+  const milk=0xf5f0e5,ink=0x313c43,paper=0xece6d9,navy=0x354a5a,teal=0x4c756f,sage=0x97a99c,clay=0xbb7653,black=0x24292c;
+  function linen(i,reeds=false){
+    const c=reeds?0xbf9060:[0xcebea4,0xbbb4a6,0xe7decf][i%3];
+    box(c,0,105,0,320,210,308,15);
+    if(reeds){
+      for(let j=0;j<13;j++)box(0xd4a977,0,13+j*14,0,322,5,311);
+      for(let j=-4;j<=4;j++)box(0xab774b,j*33,100,156,4,177,2);
+    }
+    box(reeds?0xa97a4f:0xb5ab99,0,192,0,324,4,313);
+    box(reeds?0xdfb680:c,0,206,0,329,25,317,8);
+    box(reeds?0xb4895c:0xd8cfbf,0,220,0,303,4,289);
+    box(reeds?0xa17248:0x95816c,0,140,158,108,38,7,3);
+    box(0x544b40,0,140,163,78,17,4,1);
+  }
+  function towels(i){
+    const palette=[[0xc3b4a0,paper,0xe2d7c3,milk],[0xd7dcd3,0x95a99f,0xb8c4b8,paper],[0xb48362,0xd9b998,0xf2e4d2,milk]][i%3];
+    palette.forEach((c,k)=>{
+      const x=[0,-7,5,-4][k],y=25+k*49,z=k%2*4;
+      box(c,x,y,z,287,50,262,21);
+      box(c,x+9,y,z+124,245,29,18,8);
+      box(k===0?0x9a9383:palette[k-1],x+5,y,z+133,228,2,2);
+      box(palette[2],x-85,y+25,z,9,1,223);
+    });
+  }
+  function books(i){
+    const palette=[navy,0xb89268,0xede4ce,0x858978,teal,clay,0x9faeac];
+    let y=0;
+    [32,42,26,34].forEach((b,k)=>{
+      const a=251-k*9,c=195-k*6,x=[0,-4,7,-1][k],color=palette[(i+k)%7];
+      box(paper,x,y+b/2,0,a-7,b-3,c-6);
+      for(let sy of [2,b-2])box(color,x,y+sy,0,a,4,c);
+      box(color,x,y+b/2,c/2-1,a,b,6);
+      box(k%3===1?ink:milk,x-25,y+b/2,c/2+3,77,3,1);
+      box(k%3===1?ink:milk,x+74,y+b/2,c/2+3,16,6,1);
+      y+=b;
+    });
+  }
+  function vase(i){
+    const c=[0xf3ebdc,0x98a493,0xd39570][i%3];
+    lathe(c,[[0,0],[46,0],[51,4],[61,22],[75,69],[77,98],[72,130],[60,154],[38,180],[31,196],[30,241],[34,245],[34,251],[26,251],[25,220]]);
+    disk(0x55493b,0,223,0,25,4);
+    if(i%2)for(let j=0;j<5;j++)disk(0xe0c7a4,0,202+j*8,0,31,2);
+  }
+  function plant(i){
+    const ceramic=[0xe2d6c5,0xb47453,0xeee9dc][i%3];
+    lathe(ceramic,[[0,0],[54,0],[59,6],[70,105],[73,108],[73,119],[68,122],[63,120],[63,100]]);
+    disk(0x534938,0,108,0,65,8);
+    for(let j=0;j<15;j++){
+      const a=j*2.4+.35*i, t=j<7?1.07:j<12?.67:.36, L=103+(j*31)%52+(j>9?21:0);
+      const r=Math.sin(t)*L*.5+9;
+      ball([0x496c44,0x648254,0x709359,0x3d5e3d,0x849c63][j%5],Math.sin(a)*r,105+Math.cos(t)*L*.50,Math.cos(a)*r,22,L*.54,8,t,a,0);
+    }
+  }
+  function binders(i){
+    const c=[navy,0x50677a,sage,paper,0xa3a9aa,teal,0x455058];
+    for(let j=0;j<5;j++){
+      const x=(j-2)*60,b=301+(j%3===2?-9:0),k=c[(i+Math.floor(j/2))%7];
+      box(k,x,b/2,0,58,b,246,4); box(paper,x,b-1,-2,52,3,233);
+      box(0xfaf8f1,x,b-88,124,42,125,3);
+      box(k,x,b-48,126,36,9,2);
+      for(let l=0;l<3;l++)box(0xa3a29b,x,b-76-11*l,126,25-l*3,3,2);
+      emit(cyl,0xc3c7c7,x,47,125,12,4,12,pi/2);emit(cyl,ink,x,47,128,8.5,3,8.5,pi/2);
+    }
+  }
+  function archives(i){
+    const C=[0xc9c6b9,0x7f9699,0xe8e6dd,0xabb8b4][i%4];
+    box(C,0,103,0,329,206,305,5);
+    box(0x767a77,0,184,0,331,5,308);
+    box(C,0,202,0,339,34,316,4);
+    box(0x9c9d95,0,105,154,115,67,5);
+    box(milk,0,105,158,103,56,2);box(ink,0,115,160,76,5,2);box(0x81827d,-12,99,160,52,3,2);
+    for(const dir of [-1,1]) box(ink,dir*165,142,0,3,21,79);
+  }
+  function shipping(i){
+    const c=[0xc19563,0xd5ae7d,0xcd9f6b,0xc49768][i%4],b=215+(i%3)*29;
+    box(c,0,b/2,0,341,b,308,4);
+    box(0xb28150,0,b-2,0,50,5,309);
+    box(0x96653c,0,b+1,0,2,1,309);
+    for(const dir of [-1,1])box(0xb28150,0,b-31,dir*154,50,62,2);
+    box(0xf2ede0,90,b*.49,155,101,81,2);
+    for(let j=0;j<14;j++)box(ink,49+j*5,b*.49-15,157,j%3+1,19,2);
+    box(ink,75,b*.49+19,157,57,7,2);box(0x999687,68,b*.49+8,157,44,4,2);
+    box(0x70492d,-105,36,155,63,4,2);
+    for(let x of [-121,-90]){
+      box(0x70492d,x,59,155,5,37,2);
+      for(let k of [-1,1]) box(0x70492d,x+k*5,71,155,5,15,2,0,k*.7);
+    }
+  }
+  function crate(i){
+    const c=[0x50616b,0x4a6060,0x38444e,0x5a707d][i%4],edge=0x28333b;
+    box(c,0,112,0,392,224,313,8);
+    box(edge,0,221,0,402,17,323);box(i%3===0?0xd7983a:edge,0,239,0,413,24,334,5);
+    box(edge,0,12,0,395,15,316);
+    for(const k of [-1,1]){
+      for(const x of [-179,-148,-107,107,148,179])box(c,x,114,k*159,9,197,11);
+      for(const x of [-134,134])box(edge,x,219,k*168,49,40,10);
+      box(edge,0,172,k*157,107,32,7);
+      box(0xa8b1ae,0,96,k*157,85,40,7);
+      for(let j=-3;j<4;j++)box(c,k*198,114,j*43,12,199,9);
+    }
+  }
+  // Width, depth, height and maker. Dimensions include all projecting handles.
+  const objects={
+    l:[334,330,226,linen],r:[334,330,226,(i)=>linen(i,true)],f:[314,287,206,towels],
+    b:[264,211,138,books],v:[159,159,258,vase],p:[334,334,303,plant],
+    a:[345,324,223,archives],i:[306,260,306,binders],s:[350,321,281,shipping],c:[420,350,256,crate]
+  };
+  const rows={
+    home:[['rrr','lll','fff'],['ll','fff','rrr'],['fb','bl','vf'],['pv','pb','vp'],['bv','ff','pl']],
+    warehouse:[['ccc','sss','ccc'],['sss','ccc','sss'],['scs','ssc','ccs'],['sss','cs','sss'],['sc','ss','cs']],
+    office:[['aaa','iii','aaa'],['iii','aaa','iii'],['iba','ibi','aib'],['pi','ip','pb'],['ia','ba','ip']]
+  }[decor];
+  const width=w-88, depth=d-(type==='pegboard'?111:78), centerZ=type==='pegboard'?17:0;
+  function fillRow(n,pattern,clear){
+    if(clear<99||width<115||depth<110)return;
+    const units=[],gap=Math.min(51,width*.068);
+    let used=0;
+    for(let j=0;j<6;j++){
+      const key=pattern[j%pattern.length], [a,c,b,fn]=objects[key];
+      const scale=Math.min(clear/b,depth/c,1.03,width/a),need=scale*a;
+      if(scale<.48||used+need+(j?gap:0)>width+.0001)break;
+      units.push({key,fn,scale,need,c});used+=need+(j?gap:0);
+      if(j+1>=pattern.length&&width-used<410)break;
+    }
+    const spacing=units.length>1?Math.min((width-used)/(units.length-1),60):0;
+    const free=width-used-spacing*(units.length-1);
+    let x=-width/2+free*(.5+((n+v)%3-1)*.2);
+    units.forEach(({key,fn,scale,need,c},j)=>{
+      const z=centerZ+Math.min(49,(depth-c*scale)*.34);
+      transform(P,x+need*.5,heights[n],z,scale,scale,scale);
+      fn(v+n+(key==='s'||key==='f'||key==='i'?j:0)); x+=need+gap+spacing;
+    });
+  }
+  function garments(y){
+    const available=y-(heights[heights.length-2]||0)-32;
+    const s=Math.min(1,depth/415,available/855,width/255);
+    if(s<.42)return;
+    const k=Math.min(8,Math.max(1,Math.floor(width/(122*s)))),gap=Math.min(115*s,width/k);
+    for(let j=0;j<k;j++){
+      const x=(j-(k-1)*.5)*gap;
+      const c=(decor==='office'?[navy,0x8596a2,0xabc0c6,milk,teal]:[0xd7cebb,milk,0xdebc9c,0xb57a56,sage,0x849586,0xded8c9,0xa29b89])[j% (decor==='office'?5:8)];
+      const len=455+(j*71)%137;
+      transform(P,x,y,0,1,1,1);
+      const hook=new T.TorusGeometry(15.5,3,5,12,pi*1.48);
+      emit(hook,0x847661,0,0,0,1,1,1,0,pi/2,.02);hook.dispose();
+      box(0x847661,0,-37,0,5,45,5);
+      transform(P,x,y-57,0,s,s,s,0,-.073,0);
+      for(let n of [-1,1])emit(fillet,0xb28b5e,0,-24,94*n,19,20,205,.27*n,0,0,5);
+      box(c,0,-len/2-28,0,68,len,304,28);
+      for(let n of [-1,1]){
+        emit(fillet,c,0,-len*.36-12,155*n,81,len*.66,68,n*.085,0,0,24);
+        emit(fillet,c,0,-28,68*n,75,53,156,.27*n,0,0,20);
+      }
+      box(c,0,-19,0,79,42,80,15);
+      box(c,0,-len+2,0,72,40,311,12);
+    }
+  }
+  for(let n=0;n<heights.length;n++){
+    const top=n===heights.length-1;
+    if(type==='hanger'&&n===heights.length-2){garments(heights.at(-1)-111);continue;}
+    if(top&&(h>1180||type==='hanger')) continue;
+    const tier=n===0?0:top?3:n===heights.length-2?3:((n-1)%2)+1;
+    const pick=(v+(n>1?n:0))%3;
+    const pattern=top?(decor==='home'?'pb':decor==='office'?'bp':'s'):rows[tier][pick];
+    fillRow(n,pattern,top?298:heights[n+1]-heights[n]-69);
+  }
+  for(const g of [cube,fillet,cyl,orb])g.dispose();
+  if(pts.length){
+    const geometry=new T.BufferGeometry();
+    geometry.setIndex(indices);
+    geometry.setAttribute('position',new T.Float32BufferAttribute(pts,3));
+    geometry.setAttribute('normal',new T.Float32BufferAttribute(nrms,3));
+    geometry.setAttribute('color',new T.Float32BufferAttribute(cols,3));
+    const mesh=new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:.84,metalness:.01}));
+    mesh.castShadow=true; mesh.receiveShadow=true;
+    mesh.name='Display · '+decor;
+    out.add(mesh);
+  }
+  return out;
+}
+
+
+  makeProps.linearColors = false;
+  return { ...globalThis, makeProps };
+})();
+
+function hd26Side(booth, side) {
+  if (isRoom(booth)) return true;
+  if (booth.shape === 'peninsula') return false;
+  return booth.shape !== 'corner' || (booth.openSide || 'left') !== side;
+}
+
+function hd26Plan(b) {
+  const q = b.exhibit || {};
+  const spec = {
+    w: +b.width, d: +b.depth, h: +b.wallHeight, shape: b.shape || 'inline', openSide: b.openSide || 'left',
+    left: q.left || 'home', right: q.right || 'warehouse', split: +q.split || 50,
+    density: q.density || 'standard', counter: q.counter !== false
+  };
+  if (![spec.w, spec.d, spec.h].every(n => isFinite(n) && n >= 700 && n <= 50000)) return [];
+  const placed = [], area = [];
+  const stamp = Date.now().toString(36);
+  for (const item of HD26.HDPlan.generate(spec)) {
+    const productId = HD26.HDPlan.catalog[item.type]?.[5];
+    const tpl = PRODUCT_LIBRARY.find(t => t.id === productId);
+    if (!tpl) continue;
+    const targetSize = { width:item.w, depth:item.d, height:item.h };
+    // Native casters are specified by post height, the planner by overall height.
+    if (item.type === 'caster') targetSize.height -= hhOuterSize({ productId,...targetSize }).height - targetSize.height;
+    const size = fitToCatalog(tpl, targetSize);
+    const product = {
+      instanceId: 'expo_' + stamp + '_' + placed.length, productId, name:tpl.name, ...size,
+      tier:nearestOf(tpl.tierOptions, item.levels), frameColor:tpl.frameColors.includes(item.color) ? item.color : tpl.frameColors[0],
+      boardColor:tpl.boardColors.includes(item.board) ? item.board : tpl.boardColors[0],
+      position:{ x:item.x / 1000, z:item.z / 1000 }, rotation:item.r, addOns:[],
+      hd26Decor:item.decor, hd26Variant:item.variant,
+      ...(item.type==='hanger' ? {hangers:1} : {})
+    };
+    const box = isLevelProduct(tpl) ? hhOuterSize(product) : product;
+    const turn = item.r % 180;
+    const fp = { x:item.x,z:item.z,w:turn ? box.depth : box.width,d:turn ? box.width : box.depth };
+    // Validate again after matching the host catalogue.
+    if (Math.abs(fp.x) + fp.w/2 > spec.w/2 - 30 || Math.abs(fp.z) + fp.d/2 > spec.d/2 - 30) continue;
+    if (area.some(a => Math.abs(a.x-fp.x) < (a.w+fp.w)/2 + 5 && Math.abs(a.z-fp.z) < (a.d+fp.d)/2 + 5)) continue;
+    area.push(fp);
+    placed.push(product);
+  }
+  return placed;
+}
+
+// Work with the host's nominal sizes and level editor. The exhibition
+// geometry uses millimetres from the floor, including feet and casters.
+function hd26Item(p,b) {
+  if (!b || BUYER_MODE || isRoom(b) || b.hd26Detail===false || b.style==='studio' ||
+      p.cornerJoin || p.addOns?.length || !Number.isInteger(p.tier) || p.tier<2 || p.tier>8 ||
+      !['white','black'].includes(p.frameColor) || p.width<300 || p.depth<300 ||
+      p.height<Math.max(600, (p.tier-1)*99+120) || p.height>2400) return null;
+  const type={hh_shelf:'house',sp_shelf:'classic',hh_garment:'hanger',hh_rolling:'caster',
+    lr_shelf:'max',hh_pegboard:'pegboard'}[p.productId];
+  if (!type || (type==='hanger' && (hhHangerCount(p,p.tier)>1 || p.showItems))) return null;
+  const decor=b.hd26Decor===false || p.showItems ? 'none' : p.hd26Decor || 'none';
+  const item={type,w:p.width,d:p.depth,h:type==='caster'?hhOuterSize(p).height:p.height,
+    levels:p.tier,color:p.frameColor,board:p.boardColor,style:p.shelfStyle||'basic',
+    variant:p.hd26Variant||0,decor};
+  const lv=hhResolveLevels(p,p.tier);
+  if (lv===p.levels) {
+    const rise=hhOuterSize(p).height-p.height;
+    item.heights=lv.map(l=>l.h+rise);
+    item.styles=lv.map(l=>l.style);
+    if (item.heights.some((y,i)=>Math.abs(y-HD26.shelfHeights(item)[i])>.01)) return null;
+  }
+  return item;
+}
+function hd26Levels(p,b) {
+  const item=hd26Item(p,b), levels=hhResolveLevels(p,p.tier || PRODUCT_LIBRARY.find(t=>t.id===p.productId)?.defaultTier || 1);
+  if (!item || levels===p.levels) return levels;
+  const offset=hhOuterSize(p).height-p.height;
+  return HD26.shelfHeights(item).map((y,i)=>({h:Math.round(y-offset),style:levels[i].style}));
+}
+function hd26Rule(p,b) {
+  const rule=levelRule(p),item=hd26Item(p,b);
+  if (!item || specOfProduct(p)!==HH) return rule;
+  return {...rule,step:30,min:item.type==='house'&&p.width===600&&p.depth===400&&p.height===1500?90:rule.min};
+}
+function hd26Mesh(p,b) {
+  const item=hd26Item(p,b);
+  if (!item) return null;
+  const outer=new THREE.Group(), rack=HD26.makeShelf(item);
+  const heights=rack.userData.heights;
+  const rims=HD26.shelfHeights(item);
+  const panels=rims.map((h,i)=>[Math.min(h-62,heights[i]-9),h+1]);
+  for (const child of rack.children) {
+    child.userData.expoLevels=panels;
+    if (child.name.startsWith('Frame')) applyFrameEnv(child.material);
+  }
+  // Preserve the original simulator's real caster assemblies, studs and brake.
+  if(item.type==='caster'){
+    const base=new THREE.Group(), spec=hhOuterSize(p);
+    const wheel=hhSmallCaster(p)?HH_CASTER_H2:HH_CASTER_H;
+    base.position.y=wheel+FRAME_LIFT;
+    outer.add(base);
+    addHHCasters(outer,base,spec.width*.001,spec.depth*.001,wheel,p);
+  }
+  if (p.showItems) {
+    // User-picked props take precedence over the automatic zone dressing.
+    const spec=hhOuterSize(p);
+    for (let i=0;i<heights.length;i++) {
+      const clear=i+1===heights.length ? .42 : (panels[i+1][0]-heights[i]-15)*.001;
+      if(clear<=0)continue;
+      addDisplayItems(outer,spec.width*.001,spec.depth*.001,heights[i]*.001,Math.min(clear,.75),
+        hashSeed(p.instanceId||'item')+i*977,heights[i]<rims[i] ? .012 : 0,p.itemPicks?.[i]||null);
+    }
+  } else if(item.decor!=='none') {
+    rack.add(HD26.makeProps(item,heights));
+  }
+  rack.scale.setScalar(.001);
+  outer.add(rack);
+  return outer;
+}
+function HD26Dressing({product, booth, update}) {
+  if (!hd26Item({...product,showItems:false},booth)) return null;
+  const ko=_lang==='ko';
+  return <div className="mb-3 border-b pb-3">
+    <label className="text-xs font-medium block">
+      {ko?'전시 소품':'Exhibition props'}
+      <select className="mt-1 w-full border bg-white rounded p-1.5 text-xs"
+        disabled={booth.hd26Decor===false} value={product.showItems?'manual':product.hd26Decor||'none'}
+        onChange={e=>update({showItems:e.target.value==='manual',hd26Decor:e.target.value==='manual'?undefined:e.target.value})}>
+        <option value="none">{ko?'없음':'None'}</option>
+        <option value="home">{ko?'가정용':'Home'}</option>
+        <option value="warehouse">{ko?'창고용':'Warehouse'}</option>
+        <option value="office">{ko?'오피스용':'Office'}</option>
+        <option value="manual">{ko?'단별 직접 선택':'Choose per level'}</option>
+      </select>
+    </label>
+    {booth.hd26Decor===false && <div className="mt-1 text-xs text-gray-500">{ko?'부스 설정에서 연출 소품을 켜세요.':'Turn on props in Booth settings.'}</div>}
+  </div>;
+}
+
+
+function HD26Menu({booth:b, setBooth, apply, lang}) {
+  const t = (ko,en) => lang === 'ko' ? ko : en;
+  const q = b.exhibit || {};
+  const patch = props => setBooth(prev => ({...prev,...props}));
+  const settings = props => setBooth(prev => ({...prev, exhibit:{...prev.exhibit,...props}}));
+  const shape = b.shape || 'inline';
+  const preview = name => {
+    const shell={shape:name,openSide:b.openSide||'left'};
+    return <svg viewBox="0 0 64 32" width="54" height="27" className="mx-auto mb-1" aria-hidden="true" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round">
+      <path d="M3 29L13 20H51L61 29Z" fill="currentColor" fillOpacity=".08"/>
+      <path d="M13 20V6H51V20Z" fill="currentColor" fillOpacity=".24"/>
+      {hd26Side(shell,'left') && <path d="M3 29V2L13 6V20Z" fill="currentColor" fillOpacity=".35"/>}
+      {hd26Side(shell,'right') && <path d="M61 29V2L51 6V20Z" fill="currentColor" fillOpacity=".35"/>}
+    </svg>;
+  };
+  const seg = (list,current,fn) => (
+    <div className="flex gap-1">
+      {list.map(([key,label]) => <button key={key} type="button" aria-pressed={current===key}
+        onClick={() => fn(key)}
+        className={'flex-1 text-xs py-1 rounded border ' + (current===key
+          ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50')}>{['inline','corner','peninsula'].includes(key) && preview(key)}{label}</button>)}
+    </div>
+  );
+  const zone = (key, title, initial) => (
+    <label className="flex-1 text-xs">{title}
+      <select className="block w-full border rounded p-1 mt-1 bg-white text-gray-900"
+        value={q[key] || initial} onChange={e => settings({[key]:e.target.value})}>
+        <option value="home">{t('가정','Home')}</option><option value="warehouse">{t('창고','Warehouse')}</option>
+        <option value="office">{t('오피스','Office')}</option>
+      </select>
+    </label>
+  );
+  return <div className="space-y-2 border-b pb-3">
+    <div className="text-xs font-medium">{t('부스 형태','Booth layout')}</div>
+    {seg([['inline',t('인라인','Inline')],['corner',t('코너','Corner')],['peninsula',t('페닌술라','Peninsula')]],shape,k=>patch({shape:k}))}
+    {shape==='corner' && seg([['left',t('왼쪽 개방','Open left')],['right',t('오른쪽 개방','Open right')]],b.openSide || 'left',k=>patch({openSide:k}))}
+    <div className="text-xs font-medium pt-1">{t('구역별 자동 배치','Arrange zones')}</div>
+    <div className="flex gap-2">{zone('left',t('왼쪽','Left'),'home')}{zone('right',t('오른쪽','Right'),'warehouse')}</div>
+    {seg([[40,'40 / 60'],[50,'50 / 50'],[60,'60 / 40']],q.split || 50,split=>settings({split}))}
+    {seg([['light',t('여유','Light')],['standard',t('표준','Standard')],['full',t('밀집','Full')]],q.density || 'standard',density=>settings({density}))}
+    <div className="flex gap-2 text-xs flex-wrap">
+      <label><input type="checkbox" checked={q.counter!==false} onChange={e=>settings({counter:e.target.checked})}/> {t('데스크','Desk')}</label>
+      <label><input type="checkbox" checked={b.hd26Detail!==false} onChange={e=>patch({hd26Detail:e.target.checked})}/> {t('상세 형상','Detail')}</label>
+      <label><input type="checkbox" disabled={b.hd26Detail===false} checked={b.hd26Detail!==false && b.hd26Decor!==false} onChange={e=>patch({hd26Decor:e.target.checked})}/> {t('연출 소품','Props')}</label>
+    </div>
+    <button type="button" onClick={apply} className="w-full bg-gray-900 text-white rounded text-xs py-2">
+      {t('전시 부스 자동 배치','Arrange exhibition booth')}
+    </button>
+  </div>;
+}
+
+
 function BoothSimulator() {
   // ----- state -----
   const [booth, setBooth] = useState(BUYER_MODE ? {
@@ -7070,7 +7855,7 @@ function BoothSimulator() {
     style: 'studio',
     look: 'studio',
   } : {
-    width: 3048, // 10ft in mm  (10ft x 10ft default)
+    width: 6096, shape: 'corner', openSide:'left', hd26Detail:true,
     depth: 3048, // 10ft in mm
     wallHeight: 2438, // 8ft in mm
     unit: 'ft',
@@ -7270,6 +8055,8 @@ function BoothSimulator() {
       controls.dispose();
       if (mount.contains(renderer.domElement))
         mount.removeChild(renderer.domElement);
+      for (const mesh of meshMapRef.current.values()) disposeGroup(mesh);
+      meshMapRef.current.clear();
       renderer.dispose();
     };
   }, []);
@@ -7382,6 +8169,7 @@ function BoothSimulator() {
 
       // --- side frames: 2 short front poles + 2 short side rails ---
       [[-w / 2], [w / 2]].forEach(([cx]) => {
+        if (!hd26Side(booth, cx < 0 ? 'left' : 'right')) return;
         const pole = new THREE.Mesh(
           new THREE.CylinderGeometry(poleR, poleR, sideH, 12),
           poleMat
@@ -7441,6 +8229,7 @@ function BoothSimulator() {
       // side curtains — short (3ft) height
       const sideCurtainH = sideH - railR * 2;
       [[-w / 2], [w / 2]].forEach(([sx]) => {
+        if (!hd26Side(booth, sx < 0 ? 'left' : 'right')) return;
         const sideCurtain = new THREE.Mesh(
           makeCurtainGeo(d, sideCurtainH, 12),
           makeCurtainMat(d, sideCurtainH)
@@ -7498,12 +8287,12 @@ function BoothSimulator() {
       const left = new THREE.Mesh(sideGeo, wallMat);
       left.position.set(-w / 2 - wOut, wh / 2, 0);
       left.receiveShadow = true;
-      group.add(left);
+      if (hd26Side(booth, 'left')) group.add(left);
       // right wall
       const right = new THREE.Mesh(sideGeo, wallMat);
       right.position.set(w / 2 + wOut, wh / 2, 0);
       right.receiveShadow = true;
-      group.add(right);
+      if (hd26Side(booth, 'right')) group.add(right);
 
       if (isRoom(booth)) {
         // a customer's room: no branding; a low front wall with the door
@@ -7563,7 +8352,7 @@ function BoothSimulator() {
       controlsRef.current.target.set(0, wh * 0.3, 0);
       controlsRef.current.update();
     }
-  }, [booth.width, booth.depth, booth.wallHeight, booth.style, booth.look, booth.door]);
+  }, [booth.width, booth.depth, booth.wallHeight, booth.style, booth.look, booth.door, booth.shape, booth.openSide]);
 
   /* ---------- visitors walking past the booth ---------- */
   useEffect(() => {
@@ -7604,7 +8393,7 @@ function BoothSimulator() {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
       if (!tpl) return;
       let mesh = map.get(p.instanceId);
-      const fingerprint = `${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-d${p.drawers || ''}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
+      const fingerprint = `${booth.style}|${booth.hd26Detail}|${booth.hd26Decor}|${p.hd26Decor}|${p.hd26Variant}|${p.addOns?.length}|${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-d${p.drawers || ''}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
         Array.isArray(p.levels)
           ? p.levels.map((l) => `${l.h}${l.style}`).join('.')
           : ''
@@ -7618,7 +8407,7 @@ function BoothSimulator() {
           group.remove(mesh);
           disposeGroup(mesh);
         }
-        mesh = buildProductMesh(p, tpl);
+        mesh = hd26Mesh(p, booth) || buildProductMesh(p, tpl);
         if (BUYER_MODE) addGroundShadows(mesh, p);
         // in a room, a soft shade where the unit meets the floor
         else if (isRoom(booth)) mesh.add(makeContactShadow(p.width * MM_TO_M, p.depth * MM_TO_M, 0.22, 1.25));
@@ -7675,7 +8464,7 @@ function BoothSimulator() {
       }
     }
     setWarnings(newWarn);
-  }, [products, booth.width, booth.depth, booth.style, booth.door, propsReady]);
+  }, [products, booth.width, booth.depth, booth.style, booth.door, propsReady, booth.hd26Detail, booth.hd26Decor]);
 
   /* ---------- selection / warning highlight ---------- */
   useEffect(() => {
@@ -7715,15 +8504,16 @@ function BoothSimulator() {
         geo.dispose();
       }
     });
-  }, [selectedId, warnings, products]);
+  }, [selectedId, warnings, products, booth.hd26Detail, booth.hd26Decor, booth.style]);
 
   /* ---------- view mode handler ---------- */
   useEffect(() => {
     if (!controlsRef.current) return;
     // far enough back to see the whole booth, including a small 10x10
     const dist = Math.max(booth.width, booth.depth) * MM_TO_M + 3;
-    controlsRef.current.setView(viewMode, dist);
-  }, [viewMode, booth.width, booth.depth]);
+    const corner = !BUYER_MODE && !isRoom(booth) && booth.shape === 'corner' && viewMode === '3d';
+    controlsRef.current.setView(viewMode, dist, corner ? { phi:1.2, theta:booth.openSide==='right'?0.4:-0.4 } : (viewMode==='3d' && booth.shape==='inline' && !isRoom(booth) ? {phi:1.22,theta:0} : undefined));
+  }, [viewMode, booth.width, booth.depth, booth.shape, booth.openSide, booth.style]);
 
   /* ---------- pointer handlers ---------- */
   const pickInstanceId = useCallback((event) => {
@@ -7767,6 +8557,11 @@ function BoothSimulator() {
         level;
       while (o) {
         if (level === undefined && o.userData && o.userData.hhLevel !== undefined) level = o.userData.hhLevel;
+        if (level === undefined && o.userData?.expoLevels) {
+          const mm=h.point.y*1000;
+          const i=o.userData.expoLevels.findIndex(([low,high])=>mm>=low && mm<=high);
+          if (i>=0) level=i;
+        }
         if (o.userData && o.userData.instanceId) return { id: o.userData.instanceId, level, point: h.point };
         o = o.parent;
       }
@@ -7780,7 +8575,7 @@ function BoothSimulator() {
     if (!p) return null;
     const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
     if (!tpl || !isLevelProduct(tpl) || !HH_LEVEL_TYPES.includes(tpl.type)) return null;
-    return { p, levels: hhResolveLevels(p, p.tier || tpl.defaultTier) };
+    return { p, levels: hd26Levels(p, booth) };
   };
 
   const getFloorPoint = useCallback((event) => {
@@ -7864,7 +8659,7 @@ function BoothSimulator() {
       const pt = new THREE.Vector3();
       if (ray.ray.intersectPlane(ld.plane, pt)) {
         const p = productsRef.current.find((q) => q.instanceId === ld.id);
-        const next = p && hhMoveLevel(p, ld.levels, ld.level, ld.startH + (pt.y - ld.startY) * 1000);
+        const next = p && hhMoveLevel(p, ld.levels, ld.level, ld.startH + (pt.y - ld.startY) * 1000, booth);
         if (next) {
           ld.levels = next;
           setProducts((prev) =>
@@ -8206,14 +9001,14 @@ function BoothSimulator() {
     const doNext = () => {
       if (i >= shots.length) {
         // restore original camera
-        camera.position.copy(prevPos);
         controls.target.copy(prevTarget);
-        controls.update();
+        const start = new THREE.Spherical().setFromVector3(prevPos.clone().sub(prevTarget));
+        controls.setView(viewMode, start.radius, {phi:start.phi, theta:start.theta});
         renderer.render(scene, camera);
         return;
       }
       const shot = shots[i++];
-      controls.setView(shot.mode, dist);
+      controls.setView(shot.mode, dist, shot.mode==='3d' && !isRoom(booth) && booth.shape==='corner' ? {phi:Math.PI/3.5,theta:(booth.openSide==='right'?1:-1)*Math.PI/4} : undefined);
       controls.update();
       renderer.render(scene, camera);
       const url = renderer.domElement.toDataURL('image/png');
@@ -8499,9 +9294,10 @@ function BoothSimulator() {
     setCurrentDesignId(null); // fresh layout — next save creates a new entry
     // reset booth to the default size/style but keep the current unit
     setBooth((b) => ({
-      width: 3048,
+      width: 6096,
       depth: 3048,
       wallHeight: 2438,
+      shape: 'corner', openSide: 'left', hd26Detail: true,
       unit: b.unit,
       style: 'wall',
       look: b.look || DEFAULT_LOOK,
@@ -8973,10 +9769,11 @@ function BoothSimulator() {
                 <ChevronDown className="w-3.5 h-3.5 text-gray-500" />
               </div>
               <div className="text-gray-500">
-                {tr(booth.style === 'curtain' ? 'Curtain Booth' : booth.style === 'room' ? 'Room' : 'Wall Booth')} · {tr('wall')}{' '}
+                {tr(booth.style === 'curtain' ? 'Curtain Booth' : booth.style === 'room' ? 'Room' : 'Wall Booth')}{!isRoom(booth) && ' · '+((lang==='ko'?{inline:'인라인',corner:'코너',peninsula:'페닌술라'}:{inline:'Inline',corner:'Corner',peninsula:'Peninsula'})[booth.shape||'inline'])} · {tr('wall')}{' '}
                 {fromMM(booth.wallHeight, booth.unit)}
                 {booth.unit}
               </div>
+              {!isRoom(booth) && <div className="mt-1 flex items-center gap-1 font-medium text-gray-700"><Grid3x3 className="w-3 h-3"/>{lang==='ko'?'부스 형태 · 자동 배치':'Booth layout · Auto arrange'}</div>}
             </button>
             {(() => {
               const rc = openMenu === 'booth' ? null : roomCheck(booth, products);
@@ -9000,14 +9797,21 @@ function BoothSimulator() {
               );
             })()}
             {openMenu === 'booth' && (
-              <div className="mt-1.5 w-72 bg-white border border-gray-200 rounded-lg shadow-lg p-3 space-y-3">
+              <div style={{maxHeight:"calc(100vh - 190px)", overflowY:"auto"}} className="mt-1.5 w-72 bg-white border border-gray-200 rounded-lg shadow-lg p-3 space-y-3">
                 <div className="text-xs font-medium text-gray-900">{tr('Booth settings')}</div>
+                {!isRoom(booth) && <HD26Menu booth={booth} setBooth={setBooth} lang={lang} apply={() => {
+                  const list=hd26Plan(booth);
+                  if(!list.length) { window.alert(lang==='ko'?'공간이 부족합니다. 부스 크기를 조정해 주세요.':'No products fit. Check the booth dimensions.'); return; }
+                  if(products.length && !window.confirm(lang==='ko'?'기존 배치를 새 배치로 바꿀까요? Ctrl+Z로 되돌릴 수 있습니다.':'Replace the current layout? You can undo using Ctrl+Z.'))return;
+                  histRef.current.lastT=0;
+                  setProducts(list); setSelectedId(null); setOpenMenu(null); setViewMode('3d');
+                }} />}
                 <div>
                   <div className="text-[11px] text-gray-500 mb-1">{tr('Templates')}</div>
                   <div className="flex gap-1">
                     {['10x10', '10x20', '20x20'].map((t) => (
                       <PresetBtn key={t} onClick={() => applyTemplate(t)}>
-                        {t.replace('x', '×')} ft
+                        {t==='10x20'?'20×10':t.replace('x', '×')} ft
                       </PresetBtn>
                     ))}
                   </div>
@@ -9212,7 +10016,7 @@ function BoothSimulator() {
               rotate={rotateSelected}
               duplicate={duplicateSelected}
               del={deleteSelected}
-              boothSize={{ w: booth.width, d: booth.depth }}
+              boothSize={{ w: booth.width, d: booth.depth, context: booth }}
             />
           )}
         </aside>
@@ -9595,7 +10399,7 @@ function PropertyPanel({
         {current === 'levels' && (
           <>
       {isLevelProduct(tpl) && HH_LEVEL_TYPES.includes(tpl.type) && (
-        <HHLevelEditor product={product} tpl={tpl} update={update} />
+        <HHLevelEditor product={product} tpl={tpl} update={update} booth={boothSize.context} />
       )}
 
 
@@ -9604,7 +10408,8 @@ function PropertyPanel({
         {current === 'items' && (
           <>
       {isLevelProduct(tpl) && HH_ITEM_TYPES.includes(tpl.type) && (
-        <HHItemEditor product={product} tpl={tpl} update={update} />
+        <><HD26Dressing product={product} booth={boothSize.context} update={update} />
+        <HHItemEditor product={product} tpl={tpl} update={update} /></>
       )}
 
 
@@ -10029,7 +10834,7 @@ function HHItemEditor({ product, tpl, update }) {
         {[false, true].map((on) => (
           <button
             key={String(on)}
-            onClick={() => update({ showItems: on })}
+            onClick={() => update({ showItems: on, hd26Decor: undefined })}
             className={`flex-1 text-xs py-1.5 rounded border transition ${
               !!product.showItems === on
                 ? 'border-gray-900 bg-gray-900 text-white'
@@ -10086,8 +10891,8 @@ function HHItemEditor({ product, tpl, update }) {
    between basic and basket. Listed top level first, like the shelf.   */
 /* Move level i to about `raw` mm: snapped to the slot pitch and kept
    between its neighbours. Returns the new list, or null if unchanged. */
-function hhMoveLevel(product, levels, i, raw) {
-  const R = levelRule(product);
+function hhMoveLevel(product, levels, i, raw, booth) {
+  const R = hd26Rule(product, booth);
   const min = i === 0 ? R.min : levels[i - 1].h + R.gap;
   const max = i === levels.length - 1 ? product.height : levels[i + 1].h - R.gap;
   let v = R.min + Math.round((raw - R.min) / R.step) * R.step;
@@ -10097,15 +10902,15 @@ function hhMoveLevel(product, levels, i, raw) {
   return levels.map((l, k) => (k === i ? { ...l, h: v } : l));
 }
 
-function HHLevelEditor({ product, tpl, update }) {
+function HHLevelEditor({ product, tpl, update, booth }) {
   const tiers = product.tier || tpl.defaultTier;
-  const levels = hhResolveLevels(product, tiers);
+  const levels = hd26Levels(product, booth);
   const custom = levels === product.levels;
   const first = tpl.type === 'open_base' ? 1 : 0; // open base has no bottom board
   const commit = (next) =>
     update({ levels: next, levelsKey: hhLevelKey(product) });
   const setHeight = (i, raw) => {
-    const next = hhMoveLevel(product, levels, i, raw);
+    const next = hhMoveLevel(product, levels, i, raw, booth);
     if (next) commit(next);
   };
   const toggle = (i) =>
@@ -10115,7 +10920,7 @@ function HHLevelEditor({ product, tpl, update }) {
       )
     );
   const rows = [];
-  const R = levelRule(product);
+  const R = hd26Rule(product, booth);
   const styled = specOfProduct(product) === HH; // basic / basket is HOMEDANT HOUSE only
   for (let i = levels.length - 1; i >= first; i--) {
     const min = i === 0 ? R.min : levels[i - 1].h + R.gap;
