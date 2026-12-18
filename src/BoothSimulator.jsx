@@ -7114,7 +7114,7 @@ function hd26Finish(m,finish,geometry) {
   m.roughness=silver?.19:board?.65:white?.26:.68;
   if(FRAME_ENV) {
     m.envMap=FRAME_ENV;
-    m.envMapIntensity=silver?.66:white?.17:board?.08:.15;
+    m.envMapIntensity=silver?.49:white?.17:board?.08:.15;
   }
   if(geometry && (white||silver)) {
     hd26CoatUV(geometry);
@@ -7127,15 +7127,19 @@ function hd26Finish(m,finish,geometry) {
   // shoulder. Multiply by the surface colour to preserve slot occlusion.
   const shade = silver ? `
     vec3 hdR = inverseTransformDirection(reflect(-geometry.viewDir,normal), viewMatrix);
-    float hdY = hdR.y + .085 * hdR.x;
-    float hdSweep = .36 + .19 * smoothstep(-.68,.34,hdY)
-      - .145 * exp(-pow(abs((hdY+.34)*6.4),2.0))
-      + .23 * exp(-pow(abs((hdY+.16)*10.0),2.0))
-      + .25 * exp(-pow(abs((hdY-.33)*5.8),2.0));
-    vec3 hdShine = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
-    vec3 hdMirror = diffuseColor.rgb * hdSweep * vec3(.974,.99,1.0);
-    gl_FragColor.rgb = hdMirror + .75 * (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse)
-        + (vec3(1.0)-hdMirror) * (1.0-exp(-1.5*hdShine));
+    // The tall side lights and overhead strips are reflected in the metal
+    // as the viewer moves. Keep the reflected HDR room within display range.
+    float hdY=hdR.y+.18*hdR.x, hdX=hdR.x-.18*hdR.y;
+    float hdSweep=.46+.14*smoothstep(-.58,.22,hdY)
+        -.19*exp(-pow(abs((hdY+.36)*13.0),2.0))
+        +.34*exp(-pow(abs((hdY+.245)*22.0),2.0))
+        +.19*exp(-pow(abs((hdY+.063)*18.0),2.0))
+        +.29*exp(-pow(abs((hdY-.34)*7.0),2.0))
+        +.20*exp(-pow(abs((abs(hdX)-.64)*24.0),2.0));
+    vec3 hdShine=reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+    vec3 hdMirror=diffuseColor.rgb * min(.98,hdSweep) * vec3(.94,.968,1.0);
+    hdMirror+=.64*(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
+    gl_FragColor.rgb=mix(hdMirror,vec3(1.0),hdShine/(hdShine+1.08));
   ` : `
     vec3 hdLight = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) / max(diffuseColor.rgb,vec3(.01));
     vec3 hdBounce = 1.0 - .64*exp(-2.18*hdLight);
@@ -7902,7 +7906,8 @@ function makeProps(item, heights) {
     const free=width-used-spacing*(units.length-1);
     let x=-width/2+free*(.5+((n+v)%3-1)*.2);
     units.forEach(({key,fn,scale,need,c},j)=>{
-      const z=centerZ+Math.min(49,(depth-c*scale)*.34);
+      const slack=Math.max(0,depth-c*scale);
+      const z=centerZ+Math.min(54,slack*(.22+.13*cos(2*j+v+n)));
       transform(P,x+need*.5,heights[n],z,scale,scale,scale);
       const s0=key==='p'?.49:key==='v'?.85:1.22;
       shadow(x+need*.5,heights[n],z,Math.min(need*s0*.5,need*.5+gap*.48),Math.min(depth/2-abs(z-centerZ),c*scale*s0*.5));
@@ -7953,7 +7958,8 @@ function makeProps(item, heights) {
     if(top&&(h>1180||type==='hanger')) continue;
     const tier=n===0?0:top?3:n===heights.length-2?3:((n-1)%2)+1;
     const pick=(v+(n>1?n:0))%3;
-    const pattern=top?(decor==='home'?'pb':decor==='office'?'bp':'s'):rows[tier][pick];
+    const tops={home:['bp','lf','pb','vb','ff','rv'],office:['bi','bp','ia','ab','ip','ba'],warehouse:['c','ss','s','sc','c','cs']};
+    const pattern=top?tops[decor][v]:rows[tier][pick];
     fillRow(n,pattern,top?298:heights[n+1]-heights[n]-69);
   }
   for(const g of [cube,fillet,cyl,orb])g.dispose();
@@ -7965,6 +7971,16 @@ function makeProps(item, heights) {
     geometry.setAttribute('color',new T.Float32BufferAttribute(cols,3));
     geometry.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));
     const mesh=new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,map:cloth,bumpMap:cloth,bumpScale:.0012,roughness:.89,metalness:0,side:T.DoubleSide}));
+    // Soften direct sun on paper and fill deep shadows on the fabric.
+    mesh.material.onBeforeCompile=sh=>{
+      sh.fragmentShader=sh.fragmentShader.replace('#include <tonemapping_fragment>',`
+        vec3 hdFill=mix(gl_FragColor.rgb,diffuseColor.rgb,.31);
+        vec3 hdExcess=max(vec3(0.0),hdFill-.89);
+        gl_FragColor.rgb=hdFill-hdExcess+hdExcess/(1.0+7.0*hdExcess);
+        #include <tonemapping_fragment>
+      `);
+    };
+    mesh.material.customProgramCacheKey=()=>'expo-props-v3';
     if(spot.length){
       const g=new T.BufferGeometry();
       g.setIndex(sidx);g.setAttribute('position',new T.Float32BufferAttribute(spot,3));g.setAttribute('uv',new T.Float32BufferAttribute(suv,2));
@@ -8295,7 +8311,9 @@ function BoothSimulator() {
       antialias: true,
       preserveDrawingBuffer: true,
     });
-    renderer.setPixelRatio(window.devicePixelRatio);
+    const boothRatio=(w,h)=>BUYER_MODE ? window.devicePixelRatio :
+      Math.max(window.devicePixelRatio,Math.min(1.5,Math.sqrt(2350000/Math.max(1,w*h))));
+    renderer.setPixelRatio(boothRatio(mount.clientWidth,mount.clientHeight));
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -8352,6 +8370,8 @@ function BoothSimulator() {
         h = mount.clientHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      const ratio=boothRatio(w,h);
+      if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);
       renderer.setSize(w, h);
     };
     window.addEventListener('resize', onResize);
