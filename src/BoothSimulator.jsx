@@ -2065,11 +2065,10 @@ const HH_LEVEL_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 
 const HH_ITEM_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 'drawer', 'trolley'];
 const HH_DRAWER_TOP = 515; // board over the drawers when there are two
 const HH_DRAWER_PITCH = 180;
-// cabinet shelf: board over the cabinet. The ERP set has 400 mm doors on a
-// 15.5 mm floor rail with a door guard under the beam above; the level
-// height itself is not in the ERP - this is the lowest 33 mm slot that
-// clears door, rail and beam (assumed, check against the real set).
-const HH_CAB_TOP = 607; // one drawer: 175 mm front + 5 mm gap
+// Cabinet only. Provisional offsets from the closed front reference,
+// in post coordinates, with fourteen 30 mm slot intervals between boards.
+const HH_CAB_BOTTOM = 86;
+const HH_CAB_TOP = HH_CAB_BOTTOM + 420;
 const HH_DRAWER_Y0 = 93; // bottom of the lowest drawer front
 const HH_LEVEL_MIN = 112; // lowest level: 50 gap + 53 beam + 9 board
 const HH_LEVEL_STEP = 33; // slot pitch
@@ -2154,7 +2153,7 @@ function hhDefaultLevels(p, tiers) {
   // cabinet shelf: bottom board, the board over the cabinet, the top
   if (p.productId === 'hh_cabinet')
     return [
-      { h: LMIN, style: 'basic' },
+      { h: HH_CAB_BOTTOM, style: 'basic' },
       { h: Math.min(HH_CAB_TOP, p.height - HH_LEVEL_GAP), style: 'basic' },
       { h: p.height, style: 'basic' },
     ];
@@ -4908,67 +4907,115 @@ function buildDrawer(group, p, tpl) {
   addPostFeet(group, w, d, mats.foot, 0.025);
 }
 
-/* House Cabinet Shelf, from the ERP set 800*400*1800*3S (H1H611):
-   three levels; the top one carries the hanger beams and an 800 rod, the
-   bottom opening is closed by two 400 x 400 sliding doors (9T, on a
-   798 mm floor rail, upper door guard, round rubber knobs) with 6T side
-   and back covers 400 mm tall. White set: mint doors, light wood covers
-   (189615); black set: green doors (574C), black covers (4280-5).
-   Its three boards are 6T like the ERP set, not the 9T of other units. */
+/* House cabinet. The closed front view defines the track order: the right
+   leaf runs in front of the left leaf. Keep all finishes local to this set. */
+function cabinetDoorGeometry(width, height, thickness, pullX) {
+  const door = new THREE.Shape();
+  const x = width / 2, y = height / 2;
+  door.moveTo(-x, -y);
+  door.lineTo(-x, y);
+  door.lineTo(x, y);
+  door.lineTo(x, -y);
+  door.closePath();
+  const hole = new THREE.Path();
+  hole.absarc(pullX, 0, 0.016, 0, Math.PI * 2, false);
+  door.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(door, {
+    depth: thickness - 0.0008, curveSegments: 24,
+    bevelThickness: 0.0004, bevelSize: 0.0004, bevelSegments: 2,
+  });
+  geo.translate(0, 0, -(thickness - 0.0008) / 2);
+  return geo;
+}
+
+function cabinetPullGeometry(thickness) {
+  // A flared insert with an open centre and a return through the door.
+  // Revolve the radial cross section about the door normal.
+  const profile = [
+    [0.0158, -thickness], [0.0158, 0], [0.0225, 0], [0.0225, 0.0008],
+    [0.022, 0.0016], [0.0206, 0.0022], [0.0178, 0.0022],
+    [0.016, 0.0016], [0.0148, 0.0002], [0.0145, -0.0015],
+    [0.0145, -thickness], [0.0158, -thickness],
+  ];
+  return new THREE.LatheGeometry(profile.map(([r, z]) => new THREE.Vector2(r, z)), 48)
+    .rotateX(Math.PI / 2);
+}
+
 function buildCabinet(group, p, tpl) {
-  const w = p.width * MM_TO_M,
-    d = p.depth * MM_TO_M,
-    h = p.height * MM_TO_M;
+  const w = p.width * MM_TO_M, d = p.depth * MM_TO_M, h = p.height * MM_TO_M;
   const mats = makeMaterials(p, { house: true });
-  const hh = mats.frame.userData.hh;
-  const tiers = 3;
-  hh.barLevels = [2];
+  const white = p.frameColor !== 'black';
+  const tiers = 3, boardT = 0.006, leafT = 0.009;
+  const lv = hhResolveLevels(p, tiers);
+  const floorY = lv[0].h * MM_TO_M;
+  const beamTop = lv[1].h * MM_TO_M - boardT;
+  const front = d / 2 - HH.postT;
+  const box = (width, height, depth, mat, x, y, z) =>
+    hhAdd(group, new THREE.BoxGeometry(width, height, depth), mat, x, y, z);
+
+  // Reuse the reversible board and its UVs. Only the visible wood face
+  // of the black cabinet has a walnut stain. Keep the thin edge band.
+  if (!white && p.boardColor === 'wood') mats.board.color.setHex(0x565959);
+  mats.frame.userData.hh.barLevels = [2];
   addPosts(group, w, d, h, mats.frame, 0.025, { postMat: mats.postMat });
-  // the set's boards are 6T (ERP: 공용/6T/합판 800*400*6T x3), not the usual 9T
-  addTierBoards(group, w, d, h, tiers, mats.board, { frameMat: mats.frame, boardT: 0.006 });
+  addTierBoards(group, w, d, h, tiers, mats.board, { frameMat: mats.frame, boardT });
   addHHHangerBar(group, w, d, mats.frame, tiers, 2);
 
-  const lv = hhResolveLevels(p, tiers);
-  const floorY = lv[0].h * MM_TO_M; // top of the bottom board
-  const coverH = 0.4;
-  // the covers and doors span the inside of the frame: 67 mm less than the
-  // outside size (ERP: back cover 753 for 800, side cover 353 for 400)
-  const inW = w - 0.067,
-    inD = d - 0.067;
-  const white = p.frameColor !== 'black';
-  const doorMat = applySurface(
-    new THREE.MeshStandardMaterial({ color: white ? 0x9fd8cf : 0x4f6b4a, metalness: 0, roughness: 0.55 }),
-    'paint'
-  );
-  const coverMat = new THREE.MeshStandardMaterial({ color: white ? 0xffffff : 0x1e1e20, metalness: 0, roughness: 0.7 });
-  if (white) coverMat.map = makeWoodTexture().clone();
-  const T6 = 0.006,
-    T9 = 0.009;
-  // back and side covers
-  hhAdd(group, new THREE.BoxGeometry(inW, coverH, T6), coverMat, 0, floorY + coverH / 2, -inD / 2 + T6 / 2);
-  [-1, 1].forEach((sx) =>
-    hhAdd(group, new THREE.BoxGeometry(T6, coverH, inD), coverMat, sx * (inW / 2 - T6 / 2), floorY + coverH / 2, 0)
-  );
-  // floor rail with two tracks, and the upper door guard in the middle
-  const railZ = inD / 2 - 0.0135;
-  hhAdd(group, new THREE.BoxGeometry(inW, 0.0155, 0.0265), mats.frame, 0, floorY + 0.0155 / 2, railZ);
-  hhAdd(group, new THREE.BoxGeometry(0.11, 0.0221, 0.0372), mats.frame, 0, floorY + 0.0155 + coverH - 0.011, railZ);
-  // two 400 x 400 doors in the two tracks, overlapping in the middle
-  const doorW = 0.4,
-    doorGeo = new THREE.BoxGeometry(doorW, coverH, T9);
-  const knobGeo = new THREE.CylinderGeometry(0.0225, 0.0225, 0.011, 24);
-  knobGeo.rotateX(Math.PI / 2);
-  const knobMat = applySurface(
-    new THREE.MeshStandardMaterial({ color: white ? 0xf2f2f0 : 0x1a1a1a, metalness: 0, roughness: 0.7 }),
-    'cap'
-  );
-  [-1, 1].forEach((sx, k) => {
-    const x = sx * (inW / 2 - doorW / 2);
-    const z = railZ + (k === 0 ? -0.006 : 0.006);
-    const yc = floorY + 0.005 + coverH / 2;
-    hhAdd(group, doorGeo, doorMat, x, yc, z);
-    hhAdd(group, knobGeo, knobMat, x + sx * (doorW / 2 - 0.05), yc, z + T9 / 2 + 0.0055);
+  // Grain runs vertically on the three inset covers. Their ends tuck
+  // behind the folded post flanges, not into the middle of the opening.
+  const panelH = 0.4;
+  const panelMap = makeWoodTexture().clone();
+  panelMap.center.set(0.5, 0.5);
+  panelMap.rotation = Math.PI / 2;
+  panelMap.repeat.set(panelH / WOOD_TEX_W, (d - 0.067) / WOOD_TEX_D);
+  const cover = new THREE.MeshStandardMaterial({
+    map: panelMap, color: white ? 0xf4f1e9 : 0x767e85, roughness: 0.78,
   });
+  const recess = HH.postT + HH.sheet + 0.0005 + boardT / 2;
+  const panelY = floorY + panelH / 2;
+  box(w - 0.067, panelH, boardT, cover, 0, panelY, -d / 2 + recess);
+  for (const side of [-1, 1])
+    box(boardT, panelH, d - 0.067, cover, side * (w / 2 - recess), panelY, 0);
+
+  // The front trim wraps the board edge. Low outer lips and a centre
+  // rib leave two distinct channels; the upper guide sits behind the beam.
+  const trackW = w - 0.022, trackD = 0.0265, trackH = 0.0155;
+  const trackZ = front - 0.0004 - trackD / 2;
+  const trim = applySurface(new THREE.MeshStandardMaterial({
+    color: white ? 0xfafaf8 : 0x1d1c1b, roughness: 0.61,
+  }), 'cap');
+  box(trackW, 0.003, trackD, trim, 0, floorY + 0.0015, trackZ);
+  for (const offset of [-0.0125, 0, 0.0125])
+    box(trackW, trackH - 0.003, 0.0015, trim, 0, floorY + (trackH + 0.003) / 2, trackZ + offset);
+  box(trackW, boardT + trackH, 0.001, trim, 0, floorY + (trackH - boardT) / 2, front + 0.0001);
+  box(0.11, 0.0221, 0.0015, trim, 0, beamTop - 0.01105, trackZ - 0.014);
+  box(0.030, 0.0055, 0.0012, trim, 0, beamTop + 0.00275, front + 0.0006);
+
+  // Satin laminate, deliberately separate from the frame coating.
+  const face = new THREE.MeshStandardMaterial({
+    color: white ? 0xa6ddd4 : 0x5f6957, metalness: 0, roughness: 0.76,
+  });
+  const insert = applySurface(new THREE.MeshStandardMaterial({
+    color: white ? 0xfffefa : 0x302e2d, metalness: 0, roughness: 0.52,
+    side: THREE.DoubleSide,
+  }), 'cap');
+  const ring = cabinetPullGeometry(leafT);
+  // Deep shadow inside the inset, behind the actual cut-out, not on its face.
+  const shade = new THREE.MeshBasicMaterial({ color: 0x090807 });
+  const inner = new THREE.CircleGeometry(0.016, 48);
+  // The current set uses two 400 mm leaves. Older saved layouts may
+  // carry another width; scale only their span, keeping the same overlap.
+  const doorW = (p.nomWidth || p.width - 20) * MM_TO_M / 2, doorH = 0.4;
+  const yc = floorY + 0.003 + doorH / 2;
+  for (const side of [-1, 1]) {
+    const x = side * (w / 2 - HH.flange) / 2;
+    const z = trackZ + side * 0.00625;
+    const handleX = side * (w / 2 - HH.flange - 0.045);
+    const door = cabinetDoorGeometry(doorW, doorH, leafT, handleX - x);
+    hhAdd(group, door, face, x, yc, z);
+    hhAdd(group, ring, insert, handleX, yc, z + leafT / 2);
+    hhAdd(group, inner, shade, handleX, yc, z - leafT / 2 - 0.0002);
+  }
   addPostFeet(group, w, d, mats.foot, 0.025);
 }
 
