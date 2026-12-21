@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ChevronLeft,
   Maximize2,
   FilePlus,
   Settings,
@@ -1518,6 +1519,42 @@ const KO = {
   "BOM, cost, issue request, CIPL (team)": "BOM·원가·기타출고·CIPL (사내)",
   "BOM and cost (team only)": "BOM·원가 (사내 전용)",
   "Product": "제품",
+  "Show product library": "제품 목록 펼치기",
+  "Cost": "원가",
+  "Checklist": "체크리스트",
+  "Pallet plan": "적재 계획",
+  "Documents": "서류",
+  "Side view (front)": "옆에서 본 모습 (앞쪽)",
+  "max": "최대",
+  "F": "층",
+  "drawers on top": "서랍은 맨 위",
+  "front": "앞",
+  "Packed": "담음",
+  "Checked": "확인",
+  "Clear all ticks?": "체크를 모두 지울까요?",
+  "Clear ticks": "체크 지우기",
+  "Item no.": "품번",
+  "Part": "품명",
+  "Spec": "규격",
+  "Need": "필요",
+  "Spare": "여유",
+  "Issue": "출고",
+  "Estimates come from the ERP part weights and the High Point weighings. Enter what you measure: it replaces the estimate in the pallet plan and the CIPL.": "예상값은 ERP 부품 중량과 하이포인트 실측으로 계산했어요. 잰 값을 넣으면 적재 계획과 CIPL에 그 값이 쓰여요.",
+  "Contents": "내용",
+  "Estimate": "예상",
+  "loaded size for the CIPL, kg is the empty pallet": "사이즈는 적재 후 (CIPL용), kg은 빈 팔레트",
+  "Pallet L cm": "팔레트 가로 cm",
+  "Pallet W cm": "팔레트 세로 cm",
+  "Max height cm": "최대 높이 cm",
+  "height": "높이",
+  "centre of mass": "무게중심",
+  "Heaviest and flattest at the bottom, drawer boxes last on top with nothing on them, each layer turned so the weight stays in the middle. Sizes are estimates until measured.": "무겁고 넓적한 것부터 아래에, 서랍 박스는 맨 위에 올리고 위에 아무것도 안 얹어요. 층마다 방향을 돌려 무게가 가운데로 오게 했어요. 재기 전에는 예상 사이즈예요.",
+  "Layer": "층",
+  "auto": "자동",
+  "Where": "놓는 곳",
+  "Hide product library": "제품 목록 접기",
+  "Show the products in this booth": "부스에 놓인 제품 펼치기",
+  "Hide this panel": "이 패널 접기",
   "Spare parts per line": "부품별 여유분",
   "Leave out packing consumables (foam, pads, tags)": "포장 소모품 제외 (발포지, 패드, 행택)",
   "Packing and measuring": "포장·측정",
@@ -8501,6 +8538,25 @@ function BoothSimulator() {
   const [layoutName, setLayoutName] = useState('layout1');
   const [openMenu, setOpenMenu] = useState(null); // header menus and booth settings
   const [erpOpen, setErpOpen] = useState(null); // BOM and cost panel: the rows it shows
+  // side panels can fold away for a bigger 3D view (kept in this browser)
+  const [panels, setPanels] = useState(() => {
+    try {
+      return { left: true, right: true, ...JSON.parse(window.localStorage.getItem('hbs-panels') || '{}') };
+    } catch (e) {
+      return { left: true, right: true };
+    }
+  });
+  const togglePanel = (side) => {
+    const next = { ...panels, [side]: !panels[side] };
+    setPanels(next);
+    try {
+      window.localStorage.setItem('hbs-panels', JSON.stringify(next));
+    } catch (e) {
+      /* not kept */
+    }
+    // the 3D view follows the new width
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+  };
   // buyer configurator: one product, optionally shown in several colours
   const [buyerBase, setBuyerBase] = useState(() => (BUYER_MODE ? newBuyerProduct(BUYER_TEMPLATES[0]) : null));
   const [buyerCompare, setBuyerCompare] = useState([]);
@@ -10384,10 +10440,21 @@ function BoothSimulator() {
       {/* MAIN AREA */}
       <div className="flex-1 flex overflow-hidden">
         {/* LEFT PANEL */}
-        <aside className="flex-none w-72 border-r flex flex-col" style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
+        {!panels.left && (
+          <aside className="flex-none w-8 border-r flex flex-col items-center pt-2" style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
+            <button onClick={() => togglePanel('left')} title={tr('Show product library')} className="p-1 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-200">
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <div className="mt-3 text-[11px] text-gray-500 [writing-mode:vertical-rl]">{tr('Product Library')}</div>
+          </aside>
+        )}
+        <aside className={`flex-none w-72 border-r flex-col ${panels.left ? 'flex' : 'hidden'}`} style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
           <div className="flex-none border-b border-gray-200 px-3 py-2.5">
-            <div className="text-xs uppercase tracking-wider text-gray-500 font-medium mb-2">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-gray-500 font-medium mb-2">
               {tr('Product Library')}
+              <button onClick={() => togglePanel('left')} title={tr('Hide product library')} className="p-0.5 -mr-1 rounded text-gray-400 hover:text-gray-900 hover:bg-gray-200 normal-case">
+                <ChevronLeft className="w-4 h-4" />
+              </button>
             </div>
             <div className="flex gap-1">
               {LIBRARY_BRANDS.map((b) => (
@@ -10731,7 +10798,22 @@ function BoothSimulator() {
         </main>
 
         {/* RIGHT PANEL */}
-        <aside className="flex-none w-80 border-l flex flex-col" style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
+        {!panels.right && (
+          <aside className="flex-none w-8 border-l flex flex-col items-center pt-2" style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
+            <button onClick={() => togglePanel('right')} title={tr('Show the products in this booth')} className="p-1 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-200">
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <div className="mt-3 text-[11px] text-gray-500 [writing-mode:vertical-rl]">{tr('In this booth')}</div>
+          </aside>
+        )}
+        <aside className={`relative flex-none w-80 border-l flex-col ${panels.right ? 'flex' : 'hidden'}`} style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
+          <button
+            onClick={() => togglePanel('right')}
+            title={tr('Hide this panel')}
+            className="absolute top-3 -left-3 z-10 w-6 h-6 flex items-center justify-center rounded-full border border-gray-300 bg-white shadow-sm text-gray-500 hover:text-gray-900"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
           {!selected ? (
             <BoothOverview products={products} warnings={warnings} onSelect={(id) => !lockedRef.current && setSelectedId(id)} />
           ) : (

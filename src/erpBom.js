@@ -219,6 +219,7 @@ export function computeBom(rows, data, opt = {}) {
     let unit = 0;
     let weight = 0;
     const own = new Map(); // this line's parts for one unit
+    const fragile = new Set(); // parts of a drawer unit (packed apart, on top)
     const sets = m.items.map((it) => {
       let cost = 0;
       (data.bom[it.no] || []).forEach(([sub, q]) => {
@@ -229,6 +230,7 @@ export function computeBom(rows, data, opt = {}) {
         cost += (c || 0) * q;
         weight += (info[4] || 0) * q * it.per;
         own.set(sub, (own.get(sub) || 0) + q * it.per);
+        if (it.role === 'drawers') fragile.add(sub);
       });
       unit += cost * it.per;
       return { ...it, cost: data.bom[it.no] ? Math.round(cost) : null };
@@ -240,7 +242,7 @@ export function computeBom(rows, data, opt = {}) {
         const info = partInfo(data, no);
         const need = Math.ceil(q * row.qty - 1e-9);
         const spare = need > 0 && !noSpare(info[0]) ? spares : 0;
-        return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0 };
+        return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
       })
       .sort(byName);
     lineParts.forEach((p) => {
@@ -262,37 +264,180 @@ export function computeBom(rows, data, opt = {}) {
 }
 
 // ---------------------------------------------------------------- packing
+// How an exhibition kit is packed (High Point 2026-10): each product's steel
+// in one box, its boards as a bundle, the drawer unit apart. Box sizes and
+// weights below are estimates until they are measured; the board weight per
+// m2 comes from the High Point weighings (1200x450 9T: about 2.9 kg).
 export const boxLetter = (i) => (i < 26 ? String.fromCharCode(65 + i) : `${String.fromCharCode(64 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`);
-// a box of shelving parts the warehouse can lift: about 30 kg
-export const defaultBoxesPerUnit = (line) => Math.max(1, Math.ceil((line.weight || 0) / 30));
 export const lineKey = (row) => row.line.join('|');
+const BOARD_KG_M2 = { 9: 5.3, 6: 3.6, 12: 7.1 };
+const STEEL_BOX_KG = 30;
+const BOARD_BUNDLE_KG = 25;
+const isBoard = (p) => /합판/.test(p.name) && /^\d+\*\d+\*\d+T/i.test(p.spec);
+const boardDims = (p) => {
+  const m = /^(\d+)\*(\d+)\*(\d+)T/i.exec(p.spec);
+  return { l: +m[1], w: +m[2], t: +m[3] };
+};
+const LONG = /기둥|받침|보강대|행거봉|핸들바/;
+const partLen = (p) => (LONG.test(p.name) ? parseInt(p.spec, 10) || 0 : 0);
+// ERP weights miss some small parts: a rough figure so the box is not too light
+function partKg(p) {
+  if (p.weight > 0) return p.weight * 1.08;
+  if (/행거봉/.test(p.name)) return (parseInt(p.spec, 10) || 800) * 0.00075;
+  if (/안전좌|클립|후크|볼트|너트|리벳/.test(p.name)) return 0.02;
+  return 0.05;
+}
+const r1 = (v) => Math.round(v * 10) / 10;
 
-// the boxes of the shipment: letter per product line, numbered boxes
-export function packingBoxes(result, boxesPer = {}) {
-  const boxes = [];
+// the boxes and bundles of the shipment, with estimates; meas overrides them
+export function packingItems(result, meas = {}) {
+  const items = [];
   result.lines.forEach((l, i) => {
     if (!l.parts.length) return;
-    const per = boxesPer[lineKey(l.row)] || defaultBoxesPerUnit(l);
-    const n = per * l.row.qty;
-    for (let k = 1; k <= n; k++) {
-      boxes.push({ id: `${boxLetter(i)}-${k}`, letter: boxLetter(i), line: l, est: Math.round(((l.weight * l.row.qty) / n) * 10) / 10 });
+    const L = boxLetter(i);
+    const r = l.row;
+    const label = `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`;
+    const add = (kind, est, title, contents) => {
+      const id = `${L}-${items.filter((x) => x.letter === L).length + 1}`;
+      const m = meas[id] || {};
+      const pick = (k) => (+m[k] > 0 ? +m[k] : est[k]);
+      items.push({ id, letter: L, line: l, kind, title, label, contents, est, l: pick('l'), w: pick('w'), h: pick('h'), kg: pick('kg'), measured: +m.kg > 0, fragile: kind === 'drawer' });
+    };
+    const steel = l.parts.filter((p) => !p.fragile && !isBoard(p));
+    const boards = l.parts.filter((p) => !p.fragile && isBoard(p));
+    const drawer = l.parts.filter((p) => p.fragile);
+    // steel and small parts
+    const sKg = steel.reduce((s, p) => s + partKg(p) * p.qty, 0);
+    if (steel.length) {
+      const n = Math.max(1, Math.ceil(sKg / STEEL_BOX_KG));
+      const len = Math.max(60, ...steel.map(partLen)) / 10 + 5;
+      for (let k = 0; k < n; k++) {
+        const kg = sKg / n;
+        add('steel', { l: Math.round(len), w: 25, h: Math.round(Math.min(30, Math.max(8, 6 + kg * 0.6))), kg: r1(kg) }, '프레임·부품', steel.map((p) => p.no));
+      }
+    }
+    // boards by size
+    boards.forEach((p) => {
+      const d = boardDims(p);
+      const each = (d.l / 1000) * (d.w / 1000) * (BOARD_KG_M2[d.t] || 5.3);
+      const per = Math.max(1, Math.floor(BOARD_BUNDLE_KG / each));
+      for (let left = p.qty; left > 0; left -= per) {
+        const n = Math.min(per, left);
+        add('boards', { l: Math.round(d.l / 10 + 3), w: Math.round(d.w / 10 + 3), h: Math.round((n * d.t) / 10 + 3), kg: r1(n * each) }, `합판 ${d.l}×${d.w}×${d.t}T ×${n}`, [p.no]);
+      }
+    });
+    // the drawer units: their own box, light and easily dented
+    if (drawer.length) {
+      const units = Math.max(1, r.qty);
+      const dKg = drawer.reduce((s, p) => s + (isBoard(p) ? (() => { const d = boardDims(p); return (d.l / 1000) * (d.w / 1000) * (BOARD_KG_M2[d.t] || 3.6); })() : partKg(p)) * p.qty, 0);
+      for (let k = 0; k < units; k++) add('drawer', { l: 80, w: 55, h: 25, kg: r1(dKg / units) }, '서랍 (파손 주의)', drawer.map((p) => p.no));
     }
   });
-  return boxes;
+  return items;
 }
 
-export function packingTotals(boxes, meas = {}, pallet = {}) {
-  let net = 0;
-  let measured = 0;
-  boxes.forEach((b) => {
-    const kg = +(meas[b.id] && meas[b.id].kg);
-    if (kg > 0) {
-      net += kg;
-      measured += 1;
-    }
-  });
+export function packingTotals(items, pallet = {}) {
+  const net = items.reduce((s, b) => s + (b.kg || 0), 0);
   const gross = net + (+pallet.kg || 0) * (+pallet.count || 1);
-  return { net: Math.round(net * 100) / 100, gross: Math.round(gross * 100) / 100, measured, boxes: boxes.length };
+  return { net: Math.round(net * 100) / 100, gross: Math.round(gross * 100) / 100, measured: items.filter((b) => b.measured).length, boxes: items.length };
+}
+
+// Pallet plan: heavy and flat at the bottom, drawer boxes last on top, each
+// layer laid out in rows and mirrored so the centre of mass stays central.
+export function planPallet(items, opt = {}) {
+  const rest = items
+    .map((b) => ({ ...b, L: Math.max(b.l, b.w), W: Math.min(b.l, b.w) }))
+    .sort((a, b) => a.fragile - b.fragile || b.kg - a.kg || b.L * b.W - a.L * a.W);
+  // pallet size: as set, or (blank) long enough for the longest box
+  const longest = Math.max(0, ...rest.map((b) => b.L));
+  const PL = +opt.l || Math.max(150, Math.ceil(longest / 10) * 10);
+  const PW = +opt.w || 100;
+  const maxH = +opt.maxH || 150;
+  const base = 15;
+  const layers = [];
+  const warnings = [];
+  let pool = rest;
+  while (pool.length) {
+    const fragileOnly = pool.every((b) => b.fragile);
+    const cand = pool.filter((b) => b.fragile === fragileOnly);
+    const placed = [];
+    let x = 0, y = 0, rowD = 0;
+    for (const b of cand) {
+      let L = b.L, W = b.W;
+      if (L > PL && L <= PW) [L, W] = [W, L];
+      if (x > 0 && x + L > PL) {
+        y += rowD;
+        x = 0;
+        rowD = 0;
+      }
+      if (y + W > PW + 1e-6 && placed.length) continue;
+      placed.push({ ...b, x, y, dx: L, dy: W });
+      x += L;
+      rowD = Math.max(rowD, W);
+    }
+    if (!placed.length) break;
+    const ids = new Set(placed.map((p) => p.id));
+    pool = pool.filter((b) => !ids.has(b.id));
+    // centre the layer on the pallet
+    const bx = Math.max(...placed.map((p) => p.x + p.dx));
+    const by = Math.max(...placed.map((p) => p.y + p.dy));
+    const ox = (PL - bx) / 2, oy = (PW - by) / 2;
+    placed.forEach((p) => {
+      p.x += ox;
+      p.y += oy;
+    });
+    layers.push({ items: placed, h: Math.max(...placed.map((p) => p.h)), kg: placed.reduce((s, p) => s + p.kg, 0), fragile: fragileOnly });
+  }
+  // mirror each layer to keep the running centre of mass on the middle
+  let mx = 0, my = 0, mkg = 0;
+  layers.forEach((ly) => {
+    let best = null;
+    for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      let sx = mx, sy = my;
+      ly.items.forEach((p) => {
+        const cx = fx ? PL - (p.x + p.dx / 2) : p.x + p.dx / 2;
+        const cy = fy ? PW - (p.y + p.dy / 2) : p.y + p.dy / 2;
+        sx += cx * p.kg;
+        sy += cy * p.kg;
+      });
+      const k = mkg + ly.kg;
+      const off = Math.hypot(sx / k - PL / 2, sy / k - PW / 2);
+      if (!best || off < best.off - 1e-9) best = { fx, fy, off, sx, sy };
+    }
+    ly.items.forEach((p) => {
+      if (best.fx) p.x = PL - p.x - p.dx;
+      if (best.fy) p.y = PW - p.y - p.dy;
+    });
+    mx = best.sx;
+    my = best.sy;
+    mkg += ly.kg;
+  });
+  let z = base;
+  layers.forEach((ly) => {
+    ly.z = z;
+    z += ly.h;
+  });
+  const kg = mkg;
+  const cog = kg ? { x: Math.round((mx / kg - PL / 2) * 10) / 10, y: Math.round((my / kg - PW / 2) * 10) / 10 } : { x: 0, y: 0 };
+  const height = Math.round(z);
+  if (height > maxH) warnings.push(`높이 ${height}cm: 최대 ${maxH}cm 를 넘어요. 팔레트를 하나 더 쓰거나 박스를 줄여야 해요.`);
+  layers.forEach((ly, i) => {
+    ly.items.forEach((p) => {
+      if (p.x < -0.5 || p.y < -0.5 || p.x + p.dx > PL + 0.5 || p.y + p.dy > PW + 0.5) warnings.push(`${p.id}: 팔레트 밖으로 ${Math.round(Math.max(p.dx - PL, p.dy - PW, 0)) || '조금'}cm 나와요.`);
+    });
+    if (i > 0 && !ly.fragile && ly.kg > layers[i - 1].kg * 1.25 && ly.kg - layers[i - 1].kg > 8) warnings.push(`${i + 1}층이 아래층보다 무거워요 (${Math.round(ly.kg)}kg > ${Math.round(layers[i - 1].kg)}kg).`);
+  });
+  if (Math.abs(cog.x) > PL * 0.05 || Math.abs(cog.y) > PW * 0.05) warnings.push(`무게중심이 가운데서 ${cog.x}cm, ${cog.y}cm 벗어나요.`);
+  return { PL, PW, maxH, base, layers, kg: Math.round(kg * 10) / 10, height, cog, warnings, missing: pool.map((b) => b.id) };
+}
+
+// where a box sits, in words for the warehouse
+export function placeWords(p, PL, PW) {
+  const cx = p.x + p.dx / 2, cy = p.y + p.dy / 2;
+  // the drawings put the front (the side you load from) at the bottom
+  const fb = cy > (2 * PW) / 3 ? '앞' : cy < PW / 3 ? '뒤' : '가운데';
+  const lr = cx < PL / 3 ? '왼쪽' : cx > (2 * PL) / 3 ? '오른쪽' : '가운데';
+  return fb === '가운데' && lr === '가운데' ? '가운데' : `${fb} ${lr}`.replace('가운데 ', '').replace(' 가운데', '');
 }
 
 // notes in Korean for the team (panel in Korean, cost workbook)
@@ -471,14 +616,14 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
   page(a, false);
   [['박스', 8], ['품번', 16], ['품명', 34], ['규격', 18], ['필요', 7], ['여유', 7], ['출고', 7], ['담음', 7], ['확인', 7]].forEach(([, w], i) => (a.getColumn(i + 1).width = w));
   a.addRow([`포장 체크리스트 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
-  a.addRow([`${opt.date || ''}  ·  제품 ${result.lines.filter((l) => l.parts.length).length}종 ${result.lines.reduce((s, l) => s + (l.parts.length ? l.row.qty : 0), 0)}대  ·  박스 ${boxes.length}개  ·  예상 무게 ${Math.round(boxes.reduce((s, b) => s + b.est, 0))} kg`]);
+  a.addRow([`${opt.date || ''}  ·  제품 ${result.lines.filter((l) => l.parts.length).length}종 ${result.lines.reduce((s, l) => s + (l.parts.length ? l.row.qty : 0), 0)}대  ·  박스 ${boxes.length}개  ·  예상 무게 ${Math.round(boxes.reduce((s, b) => s + b.est.kg, 0))} kg`]);
   a.addRow(['담음: 창고(포장하는 사람)  ·  확인: 영업 담당  ·  여유분은 현장 예비용']).font = { size: 9, color: { argb: 'FF666666' } };
   result.lines.forEach((l, i) => {
     if (!l.parts.length) return;
     const own = boxes.filter((b) => b.line === l);
     const r = l.row;
     a.addRow([]);
-    const t = a.addRow([`${boxLetter(i)}  ${r.product}  ${r.width}×${r.depth}×${r.height}  ${r.levels}단  ${r.frame}  × ${r.qty}대   →  박스 ${own.map((b) => b.id).join(', ')}  (예상 ${Math.round(l.weight * r.qty)} kg)`]);
+    const t = a.addRow([`${boxLetter(i)}  ${r.product}  ${r.width}×${r.depth}×${r.height}  ${r.levels}단  ${r.frame}  × ${r.qty}대   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
     t.font = { bold: true };
     a.mergeCells(t.number, 1, t.number, 9);
     t.getCell(1).fill = grey;
@@ -486,7 +631,8 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
     h.font = { bold: true, size: 9 };
     cells(a, h.number, 1, 9, { border });
     l.parts.forEach((p) => {
-      const row = a.addRow([boxLetter(i), p.no, p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
+      const inBox = own.filter((b) => b.contents.includes(p.no)).map((b) => b.id.split('-')[1]);
+      const row = a.addRow([`${boxLetter(i)}-${inBox.join(',')}`, p.no, p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
       cells(a, row.number, 1, 9, { border });
       row.getCell(7).font = { bold: true };
       [5, 6, 7, 8, 9].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center' }));
@@ -497,18 +643,17 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
 
   const b = wb.addWorksheet('무게·사이즈 측정');
   page(b, false);
-  [['박스', 9], ['제품', 40], ['예상 kg', 9], ['가로 cm', 9], ['세로 cm', 9], ['높이 cm', 9], ['무게 kg', 9], ['확인', 7]].forEach(([, w], i) => (b.getColumn(i + 1).width = w));
+  [['박스', 9], ['내용', 46], ['예상 kg', 9], ['가로 cm', 9], ['세로 cm', 9], ['높이 cm', 9], ['무게 kg', 9], ['확인', 7]].forEach(([, w], i) => (b.getColumn(i + 1).width = w));
   b.addRow([`무게·사이즈 측정 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
   b.addRow(['재서 적은 뒤 앱(BOM·원가 > 포장·측정)에 그대로 넣으면 CIPL 무게가 채워져요.']).font = { size: 9, color: { argb: 'FF666666' } };
   b.addRow([]);
-  const hb = b.addRow(['박스', '제품', '예상 kg', '가로 cm', '세로 cm', '높이 cm', '무게 kg', '확인']);
+  const hb = b.addRow(['박스', '내용', '예상 kg', '가로 cm', '세로 cm', '높이 cm', '무게 kg', '확인']);
   hb.font = { bold: true };
   cells(b, hb.number, 1, 8, { border, fill: grey });
   const first = hb.number + 1;
   boxes.forEach((x) => {
     const m = (opt.meas || {})[x.id] || {};
-    const r = x.line.row;
-    const row = b.addRow([x.id, `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`, x.est, +m.l || null, +m.w || null, +m.h || null, +m.kg || null, '☐']);
+    const row = b.addRow([x.id, `${x.title} · ${x.label}`, x.est.kg, +m.l || null, +m.w || null, +m.h || null, +m.kg || null, '☐']);
     row.height = 22;
     cells(b, row.number, 1, 8, { border });
     row.getCell(8).alignment = { horizontal: 'center' };
@@ -526,6 +671,27 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
   pr.height = 22;
   cells(b, pr.number, 1, 8, { border });
   b.addRow(['', '총중량 (박스 + 팔레트)', '', '', '', '', { formula: `G${tot.number}+G${pr.number}*H${pr.number}` }]).font = { bold: true };
+
+  // loading order from the pallet plan
+  const plan = opt.plan;
+  if (plan && plan.layers.length) {
+    const c = wb.addWorksheet('적재 순서');
+    page(c, false);
+    [['순서', 6], ['층', 6], ['박스', 8], ['내용', 40], ['놓는 곳', 14], ['kg', 8], ['확인', 7]].forEach(([, w], i) => (c.getColumn(i + 1).width = w));
+    c.addRow([`적재 순서 · 팔레트 ${plan.PL}×${plan.PW}cm · 높이 약 ${plan.height}cm · ${plan.kg}kg`]).font = { bold: true, size: 14 };
+    c.addRow(['무거운 것부터 아래에, 서랍 박스는 맨 위. 같은 층은 가운데 맞춰서.']).font = { size: 9, color: { argb: 'FF666666' } };
+    plan.warnings.forEach((w) => (c.addRow([`주의: ${w}`]).font = { size: 9, color: { argb: 'FFB45309' } }));
+    const hc = c.addRow(['순서', '층', '박스', '내용', '놓는 곳', 'kg', '확인']);
+    hc.font = { bold: true };
+    cells(c, hc.number, 1, 7, { border, fill: grey });
+    let k = 0;
+    plan.layers.forEach((ly, li) =>
+      ly.items.forEach((p) => {
+        const row = c.addRow([++k, li + 1, p.id, p.title, placeWords(p, plan.PL, plan.PW), p.kg, '☐']);
+        cells(c, row.number, 1, 7, { border });
+      })
+    );
+  }
   return wb.xlsx.writeBuffer();
 }
 

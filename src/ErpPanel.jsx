@@ -6,20 +6,22 @@ import {
   buildCiplWorkbook,
   buildCostWorkbook,
   buildChecklistWorkbook,
-  packingBoxes,
+  packingItems,
   packingTotals,
-  defaultBoxesPerUnit,
+  planPallet,
+  placeWords,
   boxLetter,
   lineKey,
   download,
   koNote,
 } from './erpBom.js';
 
-// in-house only: BOM, standard cost, issue request and CIPL for the layout.
-// The data opens with the team password and stays in memory for this tab.
+// in-house only: BOM, standard cost, packing checklist, pallet plan, issue
+// request and CIPL for the layout. The data opens with the team password and
+// stays in memory for this tab.
 let cached = null;
 
-// packing settings and measurements, kept per layout in this browser
+// packing settings, ticks and measurements, kept per layout in this browser
 const packKey = (name) => `hbs-pack:${name || 'layout'}`;
 function loadPack(name) {
   try {
@@ -38,16 +40,109 @@ function savePack(name, v) {
 
 const won = (v) => (v === null || v === undefined ? '-' : Math.round(v).toLocaleString('ko-KR'));
 const safe = (s) => (s || 'homedant_booth').replace(/[^a-zA-Z0-9가-힣_-]/g, '_');
+const hue = (letter) => ((letter.charCodeAt(0) - 65) * 47) % 360;
+const fillOf = (b) => `hsl(${hue(b.letter)} 55% ${b.kind === 'boards' ? 82 : 70}%)`;
 
+const TABS = [
+  ['cost', 'Cost'],
+  ['check', 'Checklist'],
+  ['measure', 'Packing and measuring'],
+  ['plan', 'Pallet plan'],
+  ['docs', 'Documents'],
+];
+
+function PalletView({ plan, tr }) {
+  const W = 300;
+  const s = W / plan.PL;
+  const sideH = Math.max(plan.height, plan.maxH) * s;
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <div className="text-[11px] text-gray-500 mb-1">
+          {tr('Side view (front)')} · {plan.height} cm
+        </div>
+        <svg width={W + 40} height={sideH + 24} className="bg-white border rounded">
+          <g transform={`translate(30 ${sideH + 8}) scale(1 -1)`}>
+            <line x1={-6} x2={W + 6} y1={plan.maxH * s} y2={plan.maxH * s} stroke="#d97706" strokeDasharray="4 3" />
+            <rect x={0} y={0} width={W} height={plan.base * s} fill="#c8a877" stroke="#8b6a3e" />
+            {plan.layers.map((ly, li) =>
+              ly.items.map((p) => (
+                <rect
+                  key={p.id}
+                  x={p.x * s}
+                  y={ly.z * s}
+                  width={p.dx * s}
+                  height={p.h * s}
+                  fill={fillOf(p)}
+                  stroke={p.fragile ? '#dc2626' : '#555'}
+                  strokeWidth={p.fragile ? 1.5 : 0.6}
+                  opacity={0.9}
+                >
+                  <title>{`${li + 1} · ${p.id} ${p.title} ${p.kg}kg`}</title>
+                </rect>
+              ))
+            )}
+          </g>
+          <text x={4} y={12} fontSize="9" fill="#d97706">
+            {tr('max')} {plan.maxH}
+          </text>
+        </svg>
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {plan.layers.map((ly, li) => (
+          <div key={li}>
+            <div className="text-[11px] text-gray-500 mb-1">
+              {li + 1}
+              {tr('F')} · {Math.round(ly.kg)} kg · {Math.round(ly.h)} cm{ly.fragile ? ` · ${tr('drawers on top')}` : ''}
+            </div>
+            <svg width={plan.PL * s * 0.6 + 2} height={plan.PW * s * 0.6 + 14} className="bg-white border rounded">
+              <g transform="translate(1 1) scale(0.6)">
+                <rect x={0} y={0} width={plan.PL * s} height={plan.PW * s} fill="#f3efe7" stroke="#8b6a3e" />
+                {ly.items.map((p) => (
+                  <g key={p.id}>
+                    <rect
+                      x={p.x * s}
+                      y={p.y * s}
+                      width={p.dx * s}
+                      height={p.dy * s}
+                      fill={fillOf(p)}
+                      stroke={p.fragile ? '#dc2626' : '#555'}
+                      strokeDasharray={p.fragile ? '5 3' : undefined}
+                    />
+                    <text x={(p.x + p.dx / 2) * s} y={(p.y + p.dy / 2) * s + 5} fontSize="15" textAnchor="middle" fill="#111">
+                      {p.id}
+                    </text>
+                  </g>
+                ))}
+              </g>
+              <text x={3} y={plan.PW * s * 0.6 + 12} fontSize="9" fill="#888">
+                {tr('front')}
+              </text>
+            </svg>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
   const [data, setData] = useState(cached);
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [tab, setTab] = useState('cost');
   const [issue, setIssue] = useState({ issueType: 'A/S', center: '해외영업3파트', note: '' });
   const [cipl, setCipl] = useState(null);
-  const [pack, setPackState] = useState(() => ({ spares: 2, excludeConsumables: true, boxesPer: {}, meas: {}, pallet: { count: 1 }, ...loadPack(layoutName) }));
+  const [pack, setPackState] = useState(() => ({
+    spares: 2,
+    excludeConsumables: true,
+    meas: {},
+    ticks: {},
+    pallet: { count: 1 },
+    plan: { l: '', w: 100, maxH: 150 },
+    ...loadPack(layoutName),
+  }));
   const setPack = (v) => {
     setPackState(v);
     savePack(layoutName, v);
@@ -55,12 +150,16 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
   const note = (s) => (lang === 'ko' ? koNote(s) : s);
 
   const result = useMemo(() => (data ? computeBom(rows, data, pack) : null), [data, rows, pack.spares, pack.excludeConsumables]);
-  const boxes = useMemo(() => (result ? packingBoxes(result, pack.boxesPer) : []), [result, pack.boxesPer]);
-  const totals = packingTotals(boxes, pack.meas, pack.pallet);
+  const items = useMemo(() => (result ? packingItems(result, pack.meas) : []), [result, pack.meas]);
+  const plan = useMemo(() => planPallet(items, pack.plan || {}), [items, pack.plan]);
+  const totals = packingTotals(items, pack.pallet);
   const opt = cipl || (data ? { ...data.cipl, fx: 1350, catalogue: 0, catalogueUsd: 0 } : null);
   const setOpt = (k, v) => setCipl({ ...opt, [k]: v });
   const setMeas = (id, k, v) => setPack({ ...pack, meas: { ...pack.meas, [id]: { ...(pack.meas[id] || {}), [k]: v } } });
   const setPallet = (k, v) => setPack({ ...pack, pallet: { ...pack.pallet, [k]: v } });
+  const setPlan = (k, v) => setPack({ ...pack, plan: { ...(pack.plan || {}), [k]: v } });
+  const tick = (k) => setPack({ ...pack, ticks: { ...(pack.ticks || {}), [k]: !(pack.ticks || {})[k] } });
+  const ticks = pack.ticks || {};
   const title = `${layoutName || 'HOMEDANT booth'}${opt && opt.exhibition ? ` · ${opt.exhibition}` : ''}`;
 
   const unlock = async (e) => {
@@ -82,11 +181,11 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
     try {
       const base = safe(layoutName);
       if (kind === 'issue') download(await buildIssueWorkbook(data, result, issue), `${base}_기타출고요청.xlsx`);
-      if (kind === 'cipl') download(await buildCiplWorkbook(data, result, { ...opt, boxes: boxes.length, pallet: pack.pallet, totals }), `${base}_CIPL.xlsx`);
+      if (kind === 'cipl') download(await buildCiplWorkbook(data, result, { ...opt, boxes: items.length, pallet: pack.pallet, totals }), `${base}_CIPL.xlsx`);
       if (kind === 'cost') download(await buildCostWorkbook(data, result, { ...opt, ...pack, layout: layoutName || 'HOMEDANT booth' }), `${base}_BOM_원가.xlsx`);
       if (kind === 'check')
         download(
-          await buildChecklistWorkbook(data, result, boxes, { title, date: new Date().toISOString().slice(0, 10), meas: pack.meas, pallet: pack.pallet }),
+          await buildChecklistWorkbook(data, result, items, { title, date: new Date().toISOString().slice(0, 10), meas: pack.meas, pallet: pack.pallet, plan }),
           `${base}_포장체크리스트.xlsx`
         );
     } catch (ex) {
@@ -95,11 +194,12 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
     setBusy('');
   };
 
-  const num = (value, onChange, w = 'w-14') => (
+  const num = (value, onChange, w = 'w-14', placeholder) => (
     <input
       type="number"
       min="0"
       step="0.1"
+      placeholder={placeholder}
       className={`border rounded px-1 py-0.5 text-xs text-right ${w}`}
       value={value ?? ''}
       onChange={(e) => onChange(e.target.value === '' ? '' : +e.target.value)}
@@ -116,10 +216,36 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
       />
     </label>
   );
+  const btn = (kind, label, disabled, dark = true) => (
+    <button
+      className={`${dark ? 'bg-gray-900 text-white' : 'border'} text-xs rounded px-3 py-1.5 disabled:opacity-50`}
+      disabled={!!busy || disabled}
+      onClick={() => make(kind)}
+    >
+      {busy === kind ? tr('Making...') : tr(label)}
+    </button>
+  );
+  const options = (
+    <div className="flex flex-wrap items-center gap-4 text-xs">
+      <label className="flex items-center gap-1.5">
+        {tr('Spare parts per line')}
+        {num(pack.spares, (v) => setPack({ ...pack, spares: v === '' ? 0 : v }), 'w-12')}
+      </label>
+      <label className="flex items-center gap-1.5">
+        <input type="checkbox" checked={pack.excludeConsumables} onChange={(e) => setPack({ ...pack, excludeConsumables: e.target.checked })} />
+        {tr('Leave out packing consumables (foam, pads, tags)')}
+      </label>
+    </div>
+  );
+
+  // checklist progress
+  const tickRows = result ? result.lines.flatMap((l, i) => l.parts.map((p) => `${boxLetter(i)}|${p.no}`)) : [];
+  const packed = tickRows.filter((k) => ticks[`${k}|p`]).length;
+  const checked = tickRows.filter((k) => ticks[`${k}|c`]).length;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onMouseDown={onClose}>
-      <div className="bg-white rounded-lg shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="bg-white rounded-lg shadow-xl w-full max-w-5xl h-[90vh] flex flex-col" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 py-3 border-b">
           <div>
             <div className="text-sm font-semibold">{tr('BOM and cost (team only)')}</div>
@@ -153,196 +279,328 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
         )}
 
         {data && result && (
-          <div className="overflow-auto p-4 flex flex-col gap-4">
-            {rows.length === 0 && <div className="text-xs text-gray-500">{tr('No shelving in this layout.')}</div>}
-            {rows.length > 0 && (
-              <table className="w-full text-xs">
-                <thead className="text-gray-500 text-left border-b">
-                  <tr>
-                    <th className="py-1 pr-2">{tr('Product')}</th>
-                    <th className="pr-2">{tr('Size')}</th>
-                    <th className="pr-2">{tr('Frame')}</th>
-                    <th className="pr-2">{tr('ERP item')}</th>
-                    <th className="pr-2 text-right">{tr('Unit cost')}</th>
-                    <th className="pr-2 text-right">{tr('Qty')}</th>
-                    <th className="text-right">{tr('Amount')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.lines.map((l) => (
-                    <tr key={l.line} className="border-b align-top">
-                      <td className="py-1.5 pr-2">{l.row.product}</td>
-                      <td className="pr-2 whitespace-nowrap">
-                        {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
-                        {tr('L')}
-                      </td>
-                      <td className="pr-2">{l.row.frame}</td>
-                      <td className="pr-2">
-                        {l.sets.map((s) => (
-                          <div key={s.no + s.role} className="font-mono text-[11px]">
-                            {s.no} ×{s.per}
-                          </div>
-                        ))}
-                        {l.notes.map((n) => (
-                          <div key={n} className={`text-[11px] ${l.ok ? 'text-gray-500' : 'text-amber-700'}`}>
-                            {note(n)}
-                          </div>
-                        ))}
-                      </td>
-                      <td className="pr-2 text-right">{l.sets.length ? won(l.unit) : '-'}</td>
-                      <td className="pr-2 text-right">{l.row.qty}</td>
-                      <td className="text-right">{l.sets.length ? won(l.amount) : '-'}</td>
-                    </tr>
-                  ))}
-                  <tr className="font-semibold">
-                    <td className="py-2" colSpan={6}>
-                      {tr('Total (standard cost, KRW)')}
-                    </td>
-                    <td className="text-right">{won(result.total)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            )}
-            {result.missing.length > 0 && (
-              <div className="text-[11px] text-amber-700">
-                {tr('No standard cost (counted as 0)')}: {result.missing.join(', ')}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <label className="flex items-center gap-1.5">
-                {tr('Spare parts per line')}
-                {num(pack.spares, (v) => setPack({ ...pack, spares: v === '' ? 0 : v }), 'w-12')}
-              </label>
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={pack.excludeConsumables} onChange={(e) => setPack({ ...pack, excludeConsumables: e.target.checked })} />
-                {tr('Leave out packing consumables (foam, pads, tags)')}
-              </label>
-            </div>
-
-            <div className="border rounded p-3 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold">{tr('Packing and measuring')}</div>
-                <button className="bg-gray-900 text-white text-xs rounded px-3 py-1.5 disabled:opacity-50" disabled={!!busy || !boxes.length} onClick={() => make('check')}>
-                  {busy === 'check' ? tr('Making...') : tr('Warehouse checklist (xlsx)')}
+          <>
+            <div className="flex gap-1 px-4 pt-2 border-b">
+              {TABS.map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setTab(k)}
+                  className={`text-xs px-3 py-1.5 border-b-2 -mb-px ${tab === k ? 'border-gray-900 font-semibold text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-900'}`}
+                >
+                  {tr(label)}
                 </button>
-              </div>
-              <div className="text-[11px] text-gray-500">
-                {tr('Print the checklist, tick the parts while packing, write each box size and weight, then enter them here for the CIPL.')}
-              </div>
-              <table className="text-xs">
-                <thead className="text-gray-500 text-left">
-                  <tr>
-                    <th className="pr-2">{tr('Box')}</th>
-                    <th className="pr-2">{tr('Product')}</th>
-                    <th className="pr-2 text-right">{tr('Est. kg')}</th>
-                    <th className="pr-1">{tr('L cm')}</th>
-                    <th className="pr-1">{tr('W cm')}</th>
-                    <th className="pr-1">{tr('H cm')}</th>
-                    <th>{tr('kg')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              ))}
+            </div>
+            <div className="overflow-auto p-4 flex flex-col gap-4 flex-1">
+              {rows.length === 0 && <div className="text-xs text-gray-500">{tr('No shelving in this layout.')}</div>}
+
+              {tab === 'cost' && rows.length > 0 && (
+                <>
+                  <table className="w-full text-xs">
+                    <thead className="text-gray-500 text-left border-b">
+                      <tr>
+                        <th className="py-1 pr-2">{tr('Product')}</th>
+                        <th className="pr-2">{tr('Size')}</th>
+                        <th className="pr-2">{tr('Frame')}</th>
+                        <th className="pr-2">{tr('ERP item')}</th>
+                        <th className="pr-2 text-right">{tr('Unit cost')}</th>
+                        <th className="pr-2 text-right">{tr('Qty')}</th>
+                        <th className="text-right">{tr('Amount')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.lines.map((l) => (
+                        <tr key={l.line} className="border-b align-top">
+                          <td className="py-1.5 pr-2">{l.row.product}</td>
+                          <td className="pr-2 whitespace-nowrap">
+                            {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
+                            {tr('L')}
+                          </td>
+                          <td className="pr-2">{l.row.frame}</td>
+                          <td className="pr-2">
+                            {l.sets.map((s) => (
+                              <div key={s.no + s.role} className="font-mono text-[11px]">
+                                {s.no} ×{s.per}
+                              </div>
+                            ))}
+                            {l.notes.map((n) => (
+                              <div key={n} className={`text-[11px] ${l.ok ? 'text-gray-500' : 'text-amber-700'}`}>
+                                {note(n)}
+                              </div>
+                            ))}
+                          </td>
+                          <td className="pr-2 text-right">{l.sets.length ? won(l.unit) : '-'}</td>
+                          <td className="pr-2 text-right">{l.row.qty}</td>
+                          <td className="text-right">{l.sets.length ? won(l.amount) : '-'}</td>
+                        </tr>
+                      ))}
+                      <tr className="font-semibold">
+                        <td className="py-2" colSpan={6}>
+                          {tr('Total (standard cost, KRW)')}
+                        </td>
+                        <td className="text-right">{won(result.total)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  {result.missing.length > 0 && (
+                    <div className="text-[11px] text-amber-700">
+                      {tr('No standard cost (counted as 0)')}: {result.missing.join(', ')}
+                    </div>
+                  )}
+                  {options}
+                </>
+              )}
+
+              {tab === 'check' && rows.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs">
+                      {tr('Packed')} <b>{packed}</b> / {tickRows.length} · {tr('Checked')} <b>{checked}</b> / {tickRows.length}
+                      <div className="w-64 h-1.5 bg-gray-200 rounded mt-1 overflow-hidden">
+                        <div className="h-full bg-green-600" style={{ width: `${tickRows.length ? (checked / tickRows.length) * 100 : 0}%` }} />
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button className="border text-xs rounded px-3 py-1.5" onClick={() => window.confirm(tr('Clear all ticks?')) && setPack({ ...pack, ticks: {} })}>
+                        {tr('Clear ticks')}
+                      </button>
+                      {btn('check', 'Warehouse checklist (xlsx)', !items.length)}
+                    </div>
+                  </div>
+                  {options}
                   {result.lines.map((l, i) => {
                     if (!l.parts.length) return null;
-                    const own = boxes.filter((b) => b.line === l);
-                    const key = lineKey(l.row);
+                    const L = boxLetter(i);
+                    const own = items.filter((b) => b.letter === L);
                     return (
-                      <React.Fragment key={key}>
-                        <tr className="border-t bg-gray-50">
-                          <td className="py-1 pr-2 font-semibold">{boxLetter(i)}</td>
-                          <td className="pr-2" colSpan={2}>
-                            {l.row.product} {l.row.width}×{l.row.depth}×{l.row.height} × {l.row.qty}
-                          </td>
-                          <td colSpan={4} className="text-[11px] text-gray-500">
-                            {tr('Boxes per unit')}{' '}
-                            {num(pack.boxesPer[key] || defaultBoxesPerUnit(l), (v) => setPack({ ...pack, boxesPer: { ...pack.boxesPer, [key]: Math.max(1, Math.round(+v || 1)) } }), 'w-10')}
-                          </td>
-                        </tr>
-                        {own.map((b) => {
-                          const m = pack.meas[b.id] || {};
-                          return (
-                            <tr key={b.id}>
+                      <div key={lineKey(l.row)} className="border rounded">
+                        <div className="px-3 py-2 bg-gray-50 text-xs font-semibold border-b">
+                          {L} · {l.row.product} {l.row.width}×{l.row.depth}×{l.row.height} {l.row.levels}
+                          {tr('L')} {l.row.frame} × {l.row.qty}
+                          <span className="font-normal text-gray-500"> → {own.map((b) => `${b.id} ${b.title}`).join(' · ')}</span>
+                        </div>
+                        <table className="w-full text-xs">
+                          <thead className="text-gray-500 text-left">
+                            <tr>
+                              <th className="px-3 py-1">{tr('Box')}</th>
+                              <th className="pr-2">{tr('Item no.')}</th>
+                              <th className="pr-2">{tr('Part')}</th>
+                              <th className="pr-2">{tr('Spec')}</th>
+                              <th className="pr-2 text-right">{tr('Need')}</th>
+                              <th className="pr-2 text-right">{tr('Spare')}</th>
+                              <th className="pr-2 text-right">{tr('Issue')}</th>
+                              <th className="pr-2 text-center">{tr('Packed')}</th>
+                              <th className="pr-3 text-center">{tr('Checked')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {l.parts.map((p) => {
+                              const k = `${L}|${p.no}`;
+                              const done = ticks[`${k}|c`];
+                              const inBox = own.filter((b) => b.contents.includes(p.no)).map((b) => b.id);
+                              return (
+                                <tr key={p.no} className={`border-t ${done ? 'bg-green-50 text-gray-500' : ''}`}>
+                                  <td className="px-3 py-1 whitespace-nowrap">{inBox.join(', ')}</td>
+                                  <td className="pr-2 font-mono text-[11px]">{p.no}</td>
+                                  <td className="pr-2">{p.name}</td>
+                                  <td className="pr-2">{p.spec}</td>
+                                  <td className="pr-2 text-right">{p.need}</td>
+                                  <td className="pr-2 text-right">{p.spare || ''}</td>
+                                  <td className="pr-2 text-right font-semibold">{p.qty}</td>
+                                  <td className="pr-2 text-center">
+                                    <input type="checkbox" checked={!!ticks[`${k}|p`]} onChange={() => tick(`${k}|p`)} />
+                                  </td>
+                                  <td className="pr-3 text-center">
+                                    <input type="checkbox" checked={!!done} onChange={() => tick(`${k}|c`)} />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+
+              {tab === 'measure' && rows.length > 0 && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="text-[11px] text-gray-500">
+                      {tr('Estimates come from the ERP part weights and the High Point weighings. Enter what you measure: it replaces the estimate in the pallet plan and the CIPL.')}
+                    </div>
+                    {btn('check', 'Warehouse checklist (xlsx)', !items.length)}
+                  </div>
+                  <table className="text-xs">
+                    <thead className="text-gray-500 text-left">
+                      <tr>
+                        <th className="pr-2">{tr('Box')}</th>
+                        <th className="pr-2">{tr('Contents')}</th>
+                        <th className="pr-3 text-right">{tr('Estimate')}</th>
+                        <th className="pr-1">{tr('L cm')}</th>
+                        <th className="pr-1">{tr('W cm')}</th>
+                        <th className="pr-1">{tr('H cm')}</th>
+                        <th>{tr('kg')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map((b, i) => {
+                        const m = pack.meas[b.id] || {};
+                        const first = i === 0 || items[i - 1].letter !== b.letter;
+                        return (
+                          <React.Fragment key={b.id}>
+                            {first && (
+                              <tr className="border-t bg-gray-50">
+                                <td className="py-1 pr-2 font-semibold">{b.letter}</td>
+                                <td colSpan={6}>
+                                  {b.label} × {b.line.row.qty}
+                                </td>
+                              </tr>
+                            )}
+                            <tr>
                               <td className="pr-2 pl-3">{b.id}</td>
-                              <td className="pr-2 text-gray-500">{l.row.frame}</td>
-                              <td className="pr-2 text-right text-gray-500">{b.est}</td>
+                              <td className={`pr-2 ${b.fragile ? 'text-red-700' : 'text-gray-600'}`}>{b.title}</td>
+                              <td className="pr-3 text-right text-gray-500 whitespace-nowrap">
+                                {b.est.l}×{b.est.w}×{b.est.h} · {b.est.kg}kg
+                              </td>
                               <td className="pr-1">{num(m.l, (v) => setMeas(b.id, 'l', v))}</td>
                               <td className="pr-1">{num(m.w, (v) => setMeas(b.id, 'w', v))}</td>
                               <td className="pr-1">{num(m.h, (v) => setMeas(b.id, 'h', v))}</td>
                               <td>{num(m.kg, (v) => setMeas(b.id, 'kg', v))}</td>
                             </tr>
+                          </React.Fragment>
+                        );
+                      })}
+                      <tr className="border-t">
+                        <td className="py-1 pr-2 font-semibold">{tr('Pallet')}</td>
+                        <td className="pr-2 text-[11px] text-gray-500" colSpan={2}>
+                          {tr('Count')} {num(pack.pallet.count, (v) => setPallet('count', v), 'w-10')} · {tr('loaded size for the CIPL, kg is the empty pallet')}
+                        </td>
+                        <td className="pr-1">{num(pack.pallet.l, (v) => setPallet('l', v))}</td>
+                        <td className="pr-1">{num(pack.pallet.w, (v) => setPallet('w', v))}</td>
+                        <td className="pr-1">{num(pack.pallet.h, (v) => setPallet('h', v))}</td>
+                        <td>{num(pack.pallet.kg, (v) => setPallet('kg', v))}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div className="text-xs">
+                    {tr('Boxes')} {items.length} · {tr('measured')} {totals.measured} · {tr('Net')} {totals.net} kg · {tr('Gross')} {totals.gross} kg
+                  </div>
+                </>
+              )}
+
+              {tab === 'plan' && rows.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-end gap-3 text-xs">
+                    <label className="flex flex-col text-[11px] text-gray-500">
+                      {tr('Pallet L cm')}
+                      {num(pack.plan && pack.plan.l, (v) => setPlan('l', v), 'w-16', `${tr('auto')} ${plan.PL}`)}
+                    </label>
+                    <label className="flex flex-col text-[11px] text-gray-500">
+                      {tr('Pallet W cm')}
+                      {num(pack.plan && pack.plan.w, (v) => setPlan('w', v), 'w-16')}
+                    </label>
+                    <label className="flex flex-col text-[11px] text-gray-500">
+                      {tr('Max height cm')}
+                      {num(pack.plan && pack.plan.maxH, (v) => setPlan('maxH', v), 'w-16')}
+                    </label>
+                    <div className="text-xs ml-2">
+                      {plan.layers.length}
+                      {tr('F')} · {tr('height')} {plan.height} cm · {plan.kg} kg · {tr('centre of mass')} {plan.cog.x >= 0 ? '+' : ''}
+                      {plan.cog.x} / {plan.cog.y >= 0 ? '+' : ''}
+                      {plan.cog.y} cm
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-gray-500">
+                    {tr('Heaviest and flattest at the bottom, drawer boxes last on top with nothing on them, each layer turned so the weight stays in the middle. Sizes are estimates until measured.')}
+                  </div>
+                  {plan.warnings.map((w) => (
+                    <div key={w} className="text-xs text-amber-700">
+                      ⚠ {w}
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-6 items-start">
+                    <PalletView plan={plan} tr={tr} />
+                    <table className="text-xs">
+                      <thead className="text-gray-500 text-left">
+                        <tr>
+                          <th className="pr-2">#</th>
+                          <th className="pr-2">{tr('Layer')}</th>
+                          <th className="pr-2">{tr('Box')}</th>
+                          <th className="pr-2">{tr('Contents')}</th>
+                          <th className="pr-2">{tr('Where')}</th>
+                          <th className="text-right">kg</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(() => {
+                          let k = 0;
+                          return plan.layers.flatMap((ly, li) =>
+                            ly.items.map((p) => (
+                              <tr key={p.id} className="border-t">
+                                <td className="pr-2">{++k}</td>
+                                <td className="pr-2">{li + 1}</td>
+                                <td className="pr-2 font-semibold">{p.id}</td>
+                                <td className={`pr-2 ${p.fragile ? 'text-red-700' : ''}`}>{p.title}</td>
+                                <td className="pr-2">{placeWords(p, plan.PL, plan.PW)}</td>
+                                <td className="text-right">
+                                  {p.kg}
+                                  {p.measured ? '' : '*'}
+                                </td>
+                              </tr>
+                            ))
                           );
-                        })}
-                      </React.Fragment>
-                    );
-                  })}
-                  <tr className="border-t">
-                    <td className="py-1 pr-2 font-semibold">{tr('Pallet')}</td>
-                    <td className="pr-2 text-[11px] text-gray-500" colSpan={2}>
-                      {tr('Count')} {num(pack.pallet.count, (v) => setPallet('count', v), 'w-10')} · {tr('kg is the empty pallet')}
-                    </td>
-                    <td className="pr-1">{num(pack.pallet.l, (v) => setPallet('l', v))}</td>
-                    <td className="pr-1">{num(pack.pallet.w, (v) => setPallet('w', v))}</td>
-                    <td className="pr-1">{num(pack.pallet.h, (v) => setPallet('h', v))}</td>
-                    <td>{num(pack.pallet.kg, (v) => setPallet('kg', v))}</td>
-                  </tr>
-                </tbody>
-              </table>
-              <div className="text-xs">
-                {tr('Boxes')} {boxes.length} · {tr('measured')} {totals.measured} · {tr('Net')} {totals.net} kg · {tr('Gross')} {totals.gross} kg
-                <span className="text-gray-500"> ({tr('estimate')} {Math.round(boxes.reduce((s, b) => s + b.est, 0))} kg)</span>
-              </div>
-            </div>
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="text-[11px] text-gray-500">* {tr('estimate')}</div>
+                </>
+              )}
 
-            <div className="grid md:grid-cols-2 gap-4">
-              <div className="border rounded p-3 flex flex-col gap-2">
-                <div className="text-xs font-semibold">{tr('Issue request (ERP upload)')}</div>
-                <div className="text-[11px] text-gray-500">
-                  {result.parts.length} {tr('parts, one row each, in the ERP issue request columns')}
+              {tab === 'docs' && rows.length > 0 && (
+                <div className="grid md:grid-cols-2 gap-4">
+                  <div className="border rounded p-3 flex flex-col gap-2">
+                    <div className="text-xs font-semibold">{tr('Issue request (ERP upload)')}</div>
+                    <div className="text-[11px] text-gray-500">
+                      {result.parts.length} {tr('parts, one row each, in the ERP issue request columns')}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {field(tr('Issue type'), issue.issueType, (v) => setIssue({ ...issue, issueType: v }))}
+                      {field(tr('Activity center'), issue.center, (v) => setIssue({ ...issue, center: v }))}
+                    </div>
+                    {field(tr('Note'), issue.note, (v) => setIssue({ ...issue, note: v }))}
+                    {btn('issue', 'Issue request (xlsx)', !result.parts.length)}
+                    <div className="border-t pt-2 mt-1">{btn('cost', 'Cost and BOM detail (xlsx)', false, false)}</div>
+                  </div>
+                  <div className="border rounded p-3 flex flex-col gap-2">
+                    <div className="text-xs font-semibold">{tr('CIPL (exhibition shipping)')}</div>
+                    <div className="text-[11px] text-gray-500">{tr('Value = standard cost ÷ exchange rate. Boxes, pallet size and weights come from Packing and measuring.')}</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {field(tr('KRW per US$'), opt.fx, (v) => setOpt('fx', v), { type: 'number', min: 1 })}
+                      {field(tr('Boxes'), items.length, () => {}, { readOnly: true })}
+                      {field('US$', Math.round((result.total / (opt.fx || 1)) * 100) / 100, () => {}, { readOnly: true })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {field(tr('Exhibition'), opt.exhibition, (v) => setOpt('exhibition', v))}
+                      {field(tr('Booth No.'), opt.booth, (v) => setOpt('booth', v))}
+                      {field(tr('Hall'), opt.hall, (v) => setOpt('hall', v))}
+                      {field(tr('Contact'), opt.contact, (v) => setOpt('contact', v))}
+                      {field(tr('Port of loading'), opt.pol, (v) => setOpt('pol', v))}
+                      {field(tr('Port of destination'), opt.pod, (v) => setOpt('pod', v))}
+                      {field('H.S. CODE', opt.hs, (v) => setOpt('hs', v))}
+                      {field(tr('Description'), opt.desc, (v) => setOpt('desc', v))}
+                      {field(tr('Catalogues (EA)'), opt.catalogue, (v) => setOpt('catalogue', v), { type: 'number', min: 0 })}
+                      {field(tr('Catalogue US$ each'), opt.catalogueUsd, (v) => setOpt('catalogueUsd', v), { type: 'number', min: 0, step: 0.01 })}
+                    </div>
+                    {btn('cipl', 'CIPL (xlsx)', !rows.length)}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {field(tr('Issue type'), issue.issueType, (v) => setIssue({ ...issue, issueType: v }))}
-                  {field(tr('Activity center'), issue.center, (v) => setIssue({ ...issue, center: v }))}
-                </div>
-                {field(tr('Note'), issue.note, (v) => setIssue({ ...issue, note: v }))}
-                <button className="bg-gray-900 text-white text-xs rounded px-3 py-1.5 disabled:opacity-50" disabled={!!busy || !result.parts.length} onClick={() => make('issue')}>
-                  {busy === 'issue' ? tr('Making...') : tr('Issue request (xlsx)')}
-                </button>
-              </div>
-
-              <div className="border rounded p-3 flex flex-col gap-2">
-                <div className="text-xs font-semibold">{tr('CIPL (exhibition shipping)')}</div>
-                <div className="text-[11px] text-gray-500">{tr('Value = standard cost ÷ exchange rate. Boxes, pallet size and weights come from Packing and measuring.')}</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {field(tr('KRW per US$'), opt.fx, (v) => setOpt('fx', v), { type: 'number', min: 1 })}
-                  {field(tr('Boxes'), boxes.length, () => {}, { readOnly: true })}
-                  {field('US$', Math.round((result.total / (opt.fx || 1)) * 100) / 100, () => {}, { readOnly: true })}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {field(tr('Exhibition'), opt.exhibition, (v) => setOpt('exhibition', v))}
-                  {field(tr('Booth No.'), opt.booth, (v) => setOpt('booth', v))}
-                  {field(tr('Hall'), opt.hall, (v) => setOpt('hall', v))}
-                  {field(tr('Contact'), opt.contact, (v) => setOpt('contact', v))}
-                  {field(tr('Port of loading'), opt.pol, (v) => setOpt('pol', v))}
-                  {field(tr('Port of destination'), opt.pod, (v) => setOpt('pod', v))}
-                  {field('H.S. CODE', opt.hs, (v) => setOpt('hs', v))}
-                  {field(tr('Description'), opt.desc, (v) => setOpt('desc', v))}
-                  {field(tr('Catalogues (EA)'), opt.catalogue, (v) => setOpt('catalogue', v), { type: 'number', min: 0 })}
-                  {field(tr('Catalogue US$ each'), opt.catalogueUsd, (v) => setOpt('catalogueUsd', v), { type: 'number', min: 0, step: 0.01 })}
-                </div>
-                <button className="bg-gray-900 text-white text-xs rounded px-3 py-1.5 disabled:opacity-50" disabled={!!busy || !rows.length} onClick={() => make('cipl')}>
-                  {busy === 'cipl' ? tr('Making...') : tr('CIPL (xlsx)')}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button className="border text-xs rounded px-3 py-1.5 disabled:opacity-50" disabled={!!busy || !rows.length} onClick={() => make('cost')}>
-                {busy === 'cost' ? tr('Making...') : tr('Cost and BOM detail (xlsx)')}
-              </button>
+              )}
               {err && <div className="text-xs text-red-600">{err}</div>}
             </div>
-          </div>
+          </>
         )}
       </div>
     </div>
