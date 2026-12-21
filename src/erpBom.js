@@ -423,7 +423,10 @@ export function planPallet(items, opt = {}) {
   if (height > maxH) warnings.push(`높이 ${height}cm: 최대 ${maxH}cm 를 넘어요. 팔레트를 하나 더 쓰거나 박스를 줄여야 해요.`);
   layers.forEach((ly, i) => {
     ly.items.forEach((p) => {
-      if (p.x < -0.5 || p.y < -0.5 || p.x + p.dx > PL + 0.5 || p.y + p.dy > PW + 0.5) warnings.push(`${p.id}: 팔레트 밖으로 ${Math.round(Math.max(p.dx - PL, p.dy - PW, 0)) || '조금'}cm 나와요.`);
+      if (p.x < -0.5 || p.y < -0.5 || p.x + p.dx > PL + 0.5 || p.y + p.dy > PW + 0.5) {
+        const out = Math.round(Math.max(p.dx - PL, p.dy - PW, 0));
+        warnings.push(`${p.id}: 팔레트 밖으로 ${out ? `${out}cm` : '살짝'} 나와요.`);
+      }
     });
     if (i > 0 && !ly.fragile && ly.kg > layers[i - 1].kg * 1.25 && ly.kg - layers[i - 1].kg > 8) warnings.push(`${i + 1}층이 아래층보다 무거워요 (${Math.round(ly.kg)}kg > ${Math.round(layers[i - 1].kg)}kg).`);
   });
