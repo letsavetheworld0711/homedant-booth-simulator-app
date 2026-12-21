@@ -7190,7 +7190,7 @@ function hd26Finish(m,finish,geometry) {
   // black powder coat: satin, the same fine coat grain as the white one;
   // its form shows in the soft sheen the faces take from the room
   m.metalness=silver?.86:board?0:white?.045:0;
-  m.roughness=silver?.19:board?.65:white?.26:.5;
+  m.roughness=silver?.12:board?.65:white?.26:.5;
   if(FRAME_ENV) {
     m.envMap=FRAME_ENV;
     m.envMapIntensity=silver?.49:white?.17:board?.08:.2;
@@ -7198,7 +7198,7 @@ function hd26Finish(m,finish,geometry) {
   if(geometry && (white||silver||black)) {
     hd26CoatUV(geometry);
     m.normalMap=hd26CoatTexture();
-    m.normalScale.setScalar(silver?.026:black?.05:.065);
+    m.normalScale.setScalar(silver?.012:black?.05:.065);
   }
   // The original r128 view writes linear RGB directly to the canvas.
   // Model soft studio bounce on the painted parts, with a highlight
@@ -7208,22 +7208,28 @@ function hd26Finish(m,finish,geometry) {
     // The tall side lights and overhead strips are reflected in the metal
     // as the viewer moves. Keep the reflected HDR room within display range.
     float hdY=hdR.y+.18*hdR.x, hdX=hdR.x-.18*hdR.y;
-    float hdSweep=.46+.14*smoothstep(-.58,.22,hdY)
-        -.19*exp(-pow(abs((hdY+.36)*13.0),2.0))
-        +.34*exp(-pow(abs((hdY+.245)*22.0),2.0))
-        +.19*exp(-pow(abs((hdY+.063)*18.0),2.0))
-        +.29*exp(-pow(abs((hdY-.34)*7.0),2.0))
-        +.20*exp(-pow(abs((abs(hdX)-.64)*24.0),2.0));
+    // gloss zinc plate: a deep, clean mirror with sharp bright light
+    // strips and the dark floor line, so the steel reads polished
+    float hdSweep=.30+.12*smoothstep(-.58,.22,hdY)
+        -.17*exp(-pow(abs((hdY+.36)*10.0),2.0))
+        +.78*exp(-pow(abs((hdY+.245)*30.0),2.0))
+        +.46*exp(-pow(abs((hdY+.063)*26.0),2.0))
+        +.62*exp(-pow(abs((hdY-.34)*9.0),2.0))
+        +.52*exp(-pow(abs((abs(hdX)-.64)*30.0),2.0));
     vec3 hdShine=reflectedLight.directSpecular + reflectedLight.indirectSpecular;
-    vec3 hdMirror=diffuseColor.rgb * min(.98,hdSweep) * vec3(.94,.968,1.0);
-    hdMirror+=.64*(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
-    gl_FragColor.rgb=mix(hdMirror,vec3(1.0),hdShine/(hdShine+1.08));
+    vec3 hdMirror=diffuseColor.rgb * min(1.15,hdSweep) * vec3(.96,.975,1.0);
+    hdMirror+=.34*(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
+    gl_FragColor.rgb=mix(hdMirror,vec3(1.0),hdShine/(hdShine+.7));
   ` : black ? `
     // black powder coat: keep the body black, let the satin sheen show the
     // faces and folds without washing the colour out to grey
     vec3 hdLight = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) / max(diffuseColor.rgb,vec3(.01));
     vec3 hdPaint = diffuseColor.rgb * (1.0 - .5*exp(-2.0*hdLight));
     vec3 hdHighlight = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+    // broad faces turned up to the ceiling lights (MAX 200 trays) keep
+    // their black instead of greying in the overhead sheen
+    float hdUp = max(0.0, inverseTransformDirection(normal, viewMatrix).y);
+    hdHighlight *= 1.0 - .55*hdUp;
     gl_FragColor.rgb = hdPaint + (vec3(1.0)-hdPaint) * (1.0-exp(-1.0*hdHighlight));
   ` : `
     vec3 hdLight = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) / max(diffuseColor.rgb,vec3(.01));
@@ -7235,7 +7241,7 @@ function hd26Finish(m,finish,geometry) {
   m.onBeforeCompile=sh=>{
     sh.fragmentShader=sh.fragmentShader.replace('#include <tonemapping_fragment>',shade+'\n#include <tonemapping_fragment>');
   };
-  m.customProgramCacheKey=()=>'expo-finish-v2-'+finish;
+  m.customProgramCacheKey=()=>'expo-finish-v3-'+finish;
   return m;
 }
 function hd26NativeCoat(child,mat,finish){
@@ -7256,7 +7262,7 @@ function hd26NativeCoat(child,mat,finish){
     g.userData.hdCoat=true;
   }
   mat.normalMap=hd26CoatTexture();
-  mat.normalScale.setScalar(finish==='silver'?.026:finish==='black'?.05:.065);
+  mat.normalScale.setScalar(finish==='silver'?.012:finish==='black'?.05:.065);
 }
 function hd26NativeFinish(group,p,b){
   // Native meshes cover custom builds, rolling MAX 200 and the simplified
@@ -8195,7 +8201,13 @@ function hd26Mesh(p,b) {
   const panels=rims.map((h,i)=>[Math.min(h-62,heights[i]-9),h+1]);
   for (const child of rack.children) {
     child.userData.expoLevels=panels;
-    if(child.name.startsWith('Frame'))hd26Finish(child.material,item.color,child.geometry);
+    if(child.name.startsWith('Frame')){
+      hd26Finish(child.material,item.color,child.geometry);
+      // MAX 200 black is the same matte powder coat as the House black:
+      // its model is painted a shade lighter (vertex colour .187 vs .163),
+      // so bring it to the House black
+      if(item.type==='max' && item.color==='black')child.material.color.setScalar(.163/.187);
+    }
     else if(child.name.startsWith('Laminate'))hd26Finish(child.material,'laminate');
     else if(child.material?.alphaMap && item.color==='white')hd26Finish(child.material,'white');
   }
