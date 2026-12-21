@@ -1517,6 +1517,8 @@ const KO = {
   "Product list for ERP (CSV)": "ERP용 제품 목록 (CSV)",
   "Quick setup": "빠른 배치",
   "Lock design": "디자인 고정",
+  "(copy)": "(복사본)",
+  "saved as a copy.": "복사본으로 저장했습니다.",
   "Locked": "고정됨",
   "Fix the design so nothing moves while you look around. Unlock to edit again.": "디자인을 고정해 둘러보는 동안 아무것도 움직이지 않게 합니다. 고정을 풀면 다시 수정할 수 있습니다.",
   "Paste an inquiry or type sizes, and the units are stood along the walls of a room": "문의 내용을 붙여넣거나 치수를 입력하면 방 벽을 따라 제품을 세워 줍니다",
@@ -6210,6 +6212,24 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
   const moveItem = async (it, fid) => {
     await run('booth_save_item', { p_item: { id: it.id, folder_id: fid || '' } });
   };
+  // a second copy of a saved design, in the same folder, to edit as another draft
+  const duplicateItem = async (it) => {
+    let full = null;
+    setBusy(true);
+    try {
+      full = await cloud('booth_get_item', { p_code: code, p_id: it.id });
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+    if (!full || !full.data) return;
+    const name = `${it.name} ${tr('(copy)')}`;
+    const data = full.data.layoutName !== undefined ? { ...full.data, layoutName: name } : full.data;
+    const r = await run('booth_save_item', {
+      p_item: { kind, name, folder_id: it.folder_id || null, data, thumbnail: full.thumbnail || it.thumbnail || null },
+    });
+    if (r) setNotice(`“${name}” ${tr('saved as a copy.')}`);
+  };
   const deleteItem = (it) =>
     setAsk({
       text: `“${it.name}” ` + tr('will be deleted for everyone on the team.'),
@@ -6473,6 +6493,9 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
                                 </option>
                               ))}
                             </select>
+                            <button onClick={() => duplicateItem(it)} title={tr('Duplicate')} className="p-0.5 rounded text-gray-400 hover:text-gray-900">
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
                             <button onClick={() => deleteItem(it)} className="p-0.5 rounded text-gray-400 hover:text-red-600">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
