@@ -29,6 +29,8 @@ import {
   Footprints,
   Check,
   Pencil,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 
 /* ============================================================
@@ -966,7 +968,7 @@ const WARNING_REASON_SHORT = {
    than the size name), against the walls, each other and the door swing.
    booth.door = { offset, width, hinge, swing } in mm; offset is measured
    from the left wall to the left edge of the opening.                   */
-const DEFAULT_DOOR = { offset: 600, width: 750, hinge: 'left', swing: 'in' };
+const DEFAULT_DOOR = { offset: 600, width: 750, hinge: 'left', swing: 'in', hidden: false };
 const isRoom = (booth) => booth && booth.style === 'room';
 const roomDoor = (booth) => (isRoom(booth) ? { ...DEFAULT_DOOR, ...(booth.door || {}) } : null);
 // half footprint in metres, turned with the product; real outside size in a room
@@ -990,7 +992,7 @@ function doorGeom(booth) {
   const r = door.width * MM_TO_M;
   const x0 = -w / 2 + door.offset * MM_TO_M;
   const left = door.hinge !== 'right';
-  return { x0, x1: x0 + r, r, hx: left ? x0 : x0 + r, dir: left ? 1 : -1, z: d / 2, inward: door.swing !== 'out' };
+  return { x0, x1: x0 + r, r, hx: left ? x0 : x0 + r, dir: left ? 1 : -1, z: d / 2, inward: door.swing !== 'out' && !door.hidden, hidden: !!door.hidden };
 }
 // does a product stand inside the quarter circle the door sweeps?
 function inDoorSwing(p, g) {
@@ -1270,6 +1272,8 @@ const KO = {
   "Hinge right": "경첩 오른쪽",
   "Opens in": "안으로 열림",
   "Opens out": "밖으로 열림",
+  "Show door": "문 표시",
+  "Hide door": "문 숨김",
   "In the way of the door": "문 여는 자리와 겹침",
   "Door": "문",
   "Curtain Booth": "커튼 부스",
@@ -1512,6 +1516,9 @@ const KO = {
   "Open JSON file": "JSON 파일 열기",
   "Product list for ERP (CSV)": "ERP용 제품 목록 (CSV)",
   "Quick setup": "빠른 배치",
+  "Lock design": "디자인 고정",
+  "Locked": "고정됨",
+  "Fix the design so nothing moves while you look around. Unlock to edit again.": "디자인을 고정해 둘러보는 동안 아무것도 움직이지 않게 합니다. 고정을 풀면 다시 수정할 수 있습니다.",
   "Paste an inquiry or type sizes, and the units are stood along the walls of a room": "문의 내용을 붙여넣거나 치수를 입력하면 방 벽을 따라 제품을 세워 줍니다",
   "1. Inquiry (optional)": "1. 고객 문의 (선택)",
   "Paste the customer message here. Sizes such as 114 in x 55 in or 84\" H x 28\" W are read out.": "고객 문의를 여기에 붙여넣으세요. 114 in x 55 in, 84\" H x 28\" W 같은 치수를 읽어 냅니다.",
@@ -8397,6 +8404,9 @@ function BoothSimulator() {
   const [levelTip, setLevelTip] = useState(null); // height label by the cursor
   const animationIdRef = useRef(null);
   const productsRef = useRef(products);
+  // booth.locked: the design is fixed; the view still turns, nothing moves or changes
+  const lockedRef = useRef(false);
+  lockedRef.current = !BUYER_MODE && !!booth.locked;
   const selectedRef = useRef(selectedId);
   // always-current ref to saveDesign, so the Ctrl+S listener (bound once)
   // calls the latest version with up-to-date state
@@ -8783,6 +8793,8 @@ function BoothSimulator() {
         seg(-w / 2, Math.max(-w / 2, g.x0));
         seg(Math.min(w / 2, g.x1), w / 2);
         const sgn = g.inward ? -1 : 1;
+        // door.hidden: keep the opening, leave out the leaf and its swing
+        if (!g.hidden) {
         const leaf = new THREE.Mesh(
           new THREE.BoxGeometry(0.04, 2.03, g.r),
           new THREE.MeshStandardMaterial({ color: 0xd9d4c8, roughness: 0.8, transparent: true, opacity: 0.55 })
@@ -8803,6 +8815,7 @@ function BoothSimulator() {
         fan.rotation.x = -Math.PI / 2;
         fan.position.set(g.hx, 0.003, g.z);
         group.add(fan);
+        }
       } else if (look.sign) {
         // logo sign high on the back wall, like the lettering on a real booth
         const sign = makeLogoSign(Math.min(w * 0.42, 2.4));
@@ -9080,6 +9093,7 @@ function BoothSimulator() {
   const onCanvasMouseDown = (e) => {
     if (e.button !== 0) return; // only left click for products
     if (BUYER_MODE) return;
+    if (lockedRef.current) return; // fixed design: look only
     // grabbing a level of the shelf that is already selected moves that
     // level up and down instead of moving the shelf
     if (viewMode !== 'top' && selectedId) {
@@ -9231,6 +9245,7 @@ function BoothSimulator() {
   // background click to deselect
   const onCanvasClick = (e) => {
     if (dragRef.current) return;
+    if (lockedRef.current) return;
     const id = pickInstanceId(e);
     if (!id) setSelectedId(null);
   };
@@ -9238,6 +9253,7 @@ function BoothSimulator() {
   /* ---------- product CRUD ---------- */
   const addProduct = useCallback(
     (tpl) => {
+      if (lockedRef.current) return;
       const id = `p_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
       // place near front-center of booth
       const placeX = 0;
@@ -9746,6 +9762,7 @@ function BoothSimulator() {
     const onKey = (e) => {
       const t = e.target;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (lockedRef.current) return; // fixed design: no shortcuts change it
       const a = keyActionsRef.current;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
@@ -10083,6 +10100,20 @@ function BoothSimulator() {
           <div className="flex items-center gap-1.5 justify-end">
             <button
               onClick={() => {
+                setSelectedId(null);
+                setBooth((b) => ({ ...b, locked: !b.locked }));
+              }}
+              title={tr('Fix the design so nothing moves while you look around. Unlock to edit again.')}
+              className={
+                'inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded border ' +
+                (booth.locked ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 text-gray-800 bg-white hover:bg-gray-50')
+              }
+            >
+              {booth.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />} {tr(booth.locked ? 'Locked' : 'Lock design')}
+            </button>
+            <button
+              onClick={() => {
+                if (lockedRef.current) return;
                 setShowQuick(true);
                 setOpenMenu(null);
               }}
@@ -10431,6 +10462,7 @@ function BoothSimulator() {
                         <NumInput label={tr('Door width')} valueMM={door.width} unit={booth.unit} onChange={(mm) => setDoor({ width: mm })} />
                         {pick('hinge', [['left', 'Hinge left'], ['right', 'Hinge right']])}
                         {pick('swing', [['in', 'Opens in'], ['out', 'Opens out']])}
+                        {pick('hidden', [[false, 'Show door'], [true, 'Hide door']])}
                       </div>
                     </div>
                   );
@@ -10547,7 +10579,7 @@ function BoothSimulator() {
         {/* RIGHT PANEL */}
         <aside className="flex-none w-80 border-l flex flex-col" style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}>
           {!selected ? (
-            <BoothOverview products={products} warnings={warnings} onSelect={setSelectedId} />
+            <BoothOverview products={products} warnings={warnings} onSelect={(id) => !lockedRef.current && setSelectedId(id)} />
           ) : (
             <PropertyPanel
               product={selected}
