@@ -7228,6 +7228,26 @@ function hd26Finish(m,finish,geometry) {
   m.customProgramCacheKey=()=>'expo-finish-v2-'+finish;
   return m;
 }
+function hd26NativeCoat(child,mat,finish){
+  // Native parts are built in metres with 0..1 box UVs. Give the painted
+  // steel the same coat grain as the booth models (186 mm repeat), but not
+  // parts whose UVs carry a map (slots, wood, prints).
+  if(!['white','black','silver'].includes(finish) || mat.map || mat.alphaMap)return;
+  const g=child.geometry;
+  if(!g?.attributes?.position || !g.attributes.normal)return;
+  if(!g.userData.hdCoat){
+    const {position:q,normal:n}=g.attributes, uv=new Float32Array(q.count*2);
+    for(let i=0;i<q.count;i++){
+      const ax=Math.abs(n.getX(i)), ay=Math.abs(n.getY(i)), az=Math.abs(n.getZ(i));
+      uv[2*i]=(ax>az && ax>ay ? q.getZ(i) : q.getX(i))/.186;
+      uv[2*i+1]=(ay>ax && ay>az ? q.getZ(i) : q.getY(i))/.186;
+    }
+    g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+    g.userData.hdCoat=true;
+  }
+  mat.normalMap=hd26CoatTexture();
+  mat.normalScale.setScalar(finish==='silver'?.026:finish==='black'?.05:.065);
+}
 function hd26NativeFinish(group,p,b){
   // Native meshes cover custom builds, rolling MAX 200 and the simplified
   // geometry switch. Do not recolour the contents, wheels or accessories.
@@ -7237,6 +7257,7 @@ function hd26NativeFinish(group,p,b){
   group.traverse(child=>{
     if(!child.isMesh || child.userData.sharedAsset)return;
     for(const mat of [child.material].flat()){
+      if(mat?.userData.boothFinish && seen.has(mat))hd26NativeCoat(child,mat,mat.userData.boothFinish);
       if(!mat?.isMeshStandardMaterial || seen.has(mat) || mat.userData.finish!=='paint')continue;
       seen.add(mat);
       if(silver){
@@ -7244,6 +7265,7 @@ function hd26NativeFinish(group,p,b){
         hd26Finish(mat,'silver');
       }else if(isLightHex(mat.color.getHex()))hd26Finish(mat,'white');
       else if(p.frameColor==='black')hd26Finish(mat,'black');
+      if(mat.userData.boothFinish)hd26NativeCoat(child,mat,mat.userData.boothFinish);
     }
   });
 }
