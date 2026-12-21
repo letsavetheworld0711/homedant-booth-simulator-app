@@ -249,6 +249,24 @@ const PRODUCT_LIBRARY = [
   },
 
   {
+    // sold only as these two sets (ERP HHUH81, domestic sales 2026-12-08):
+    // 1000 x 1000 = main 1000 x 500 + extension 500 x 500, and
+    // 1200 x 1200 = main 1200 x 600 + extension 600 x 600
+    id: 'hh_corner',
+    brand: 'HOMEDANT HOUSE',
+    category: 'Corner Hanger',
+    name: 'House Corner Hanger',
+    type: 'corner',
+    defaultSize: { width: 1000, depth: 1000, height: 1950 },
+    sizeOptions: { width: [1000, 1200], depth: [1000, 1200], height: [1950, 2100] },
+    tierOptions: [2, 3, 4],
+    defaultTier: 2,
+    frameColors: ['white'], // only white sets are in the ERP
+    boardColors: ['wood', 'white'],
+    addOns: [],
+  },
+
+  {
     id: 'hh_slim',
     brand: 'HOMEDANT HOUSE',
     category: 'Slim Shelf',
@@ -1539,6 +1557,10 @@ const KO = {
   "TV": "TV",
   "Hanger bars": "행거봉 수",
   "Corner join": "코너 연결",
+  "House Corner Hanger": "코너 행거",
+  "Corner Hanger": "코너 행거",
+  "Extension side": "연장부 위치",
+  "Sold as a set: main unit along the back wall, extension joined to its front with corner brackets.": "세트 상품: 본체는 뒷벽을 따라, 연장부는 본체 앞면에 코너연결브라켓으로 연결됩니다.",
   "Left": "왼쪽",
   "Right": "오른쪽",
   "Back": "뒤",
@@ -4114,6 +4136,11 @@ function hhOuterLabel(p) {
   };
 }
 function hhOuterSize(p) {
+  if (p.productId === 'hh_corner') {
+    // main unit across the back wall, extension in front of one end
+    const half = cornerSetOf(p).half;
+    return { width: hhOuterMM(cornerSetOf(p).W), depth: hhOuterMM(half) * 2, height: p.height + HH_CAP_RISE };
+  }
   const rolling = ['hh_rolling', 'hh_perf_rolling', 'hh_trolley', 'hh_perf_trolley', 'sp_rolling', 'lr_rolling'].includes(p.productId);
   const casterMM = rolling ? (hhSmallCaster(p) ? 69 : 104) : 0;
   const S = specOfProduct(p);
@@ -4247,6 +4274,58 @@ function hhHangerCount(p, tiers) {
   if (tiers < 3) return 1;
   return p.hangers === 1 ? 1 : 2;
 }
+/* ----- House Corner Hanger -----
+   One product made of the two units of the real set: the main unit
+   (W x W/2) along the back wall and the extension (W/2 x W/2) standing in
+   front of one end of it, turned 90 degrees and joined with corner
+   brackets (p.cornerJoin, see addHHCornerBrackets): six posts, none at
+   the inner corner. Both units share the level heights. Every level but
+   the bottom one carries a rod on each unit, as in the ERP sets: the
+   2-level set has one rod each side, each added level adds one more.
+   p.cornerSide = 'right' (default) | 'left': the end the extension
+   stands at, seen from the front.                                       */
+function cornerSetOf(p) {
+  const W = p.width >= 1100 ? 1200 : 1000;
+  return { W, half: W / 2, right: p.cornerSide !== 'left' };
+}
+function cornerUnits(p) {
+  const { W, half, right } = cornerSetOf(p);
+  const n = p.tier || 2;
+  const base = {
+    productId: 'hh_garment',
+    name: 'House Garment Rack',
+    height: p.height,
+    tier: n,
+    frameColor: p.frameColor,
+    boardColor: p.boardColor,
+    shelfStyle: 'basic', // the bracket does not fit a turned-over (basket) beam
+    barLevels: Array.from({ length: n - 1 }, (_, i) => n - 1 - i),
+    showItems: false,
+    addOns: [],
+  };
+  const mainW = hhOuterMM(W) * MM_TO_M,
+    unit = hhOuterMM(half) * MM_TO_M; // outer depth of the main unit, outer width and depth of the extension
+  const totD = unit * 2;
+  return [
+    { p: { ...base, width: W, depth: half }, x: 0, z: -totD / 2 + unit / 2, rot: 0 },
+    {
+      p: { ...base, width: half, depth: half, cornerJoin: right ? 'right' : 'left' },
+      x: (right ? 1 : -1) * (mainW / 2 - unit / 2),
+      z: -totD / 2 + unit + unit / 2,
+      rot: right ? 90 : -90,
+    },
+  ];
+}
+function buildCornerHanger(group, p) {
+  const gTpl = PRODUCT_LIBRARY.find((t) => t.id === 'hh_garment');
+  const nominal = { ...p, width: p.nomWidth || p.width, depth: p.nomDepth || p.depth };
+  cornerUnits(nominal).forEach((u) => {
+    const g = buildProductMesh(u.p, gTpl);
+    g.position.set(u.x, 0, u.z);
+    g.rotation.y = (u.rot * Math.PI) / 180;
+    group.add(g);
+  });
+}
 function buildGarmentRack(group, p, tpl) {
   const w = p.width * MM_TO_M,
     d = p.depth * MM_TO_M,
@@ -4260,8 +4339,8 @@ function buildGarmentRack(group, p, tpl) {
   const gTiers = p.tier || tpl.defaultTier;
   // one bar under the top level; with three levels a second bar can hang
   // under the middle one
-  const bars = [gTiers - 1];
-  if (gTiers >= 3 && hhHangerCount(p, gTiers) === 2) bars.push(gTiers - 2);
+  const bars = p.barLevels ? p.barLevels.slice() : [gTiers - 1];
+  if (!p.barLevels && gTiers >= 3 && hhHangerCount(p, gTiers) === 2) bars.push(gTiers - 2);
   if (mats.frame.userData.hh) mats.frame.userData.hh.barLevels = bars;
   addTierBoards(group, w, d, h, gTiers, mats.board, {
     frameMat: mats.frame,
@@ -5488,7 +5567,8 @@ function buildProductMesh(p, tpl) {
     tpl.type !== 'rolling' &&
     !tpl.rolling &&
     tpl.type !== 'trolley' &&
-    tpl.type !== 'staff'
+    tpl.type !== 'staff' &&
+    tpl.type !== 'corner' // its two units are lifted already
   )
     group.children.forEach((c) => (c.position.y += FRAME_LIFT));
   return group;
@@ -5515,6 +5595,9 @@ function buildProductMeshInner(p, tpl) {
       break;
     case 'garment':
       buildGarmentRack(group, p, tpl);
+      break;
+    case 'corner':
+      buildCornerHanger(group, p);
       break;
     case 'rolling':
       buildRolling(group, p, tpl);
@@ -6538,6 +6621,8 @@ const SP_HEIGHTS = [600, 750, 900, 1200, 1350, 1500, 1650, 1800, 1950, 2100, 240
 const SIZE_CATALOG = {
   hh_shelf: { width: stepList(300, 1200), depth: withExport(upToWidth([300, 400, 500, 600, 700])), height: HH_HEIGHTS },
   hh_garment: { width: stepList(400, 1200), depth: withExport(() => [400, 500, 600]), height: stepList(900, 2100, 150) },
+  // corner sets: the size is the length along each wall
+  hh_corner: { width: [1000, 1200], depth: (w) => [w], height: [1950, 2100] },
   hh_slim: {
     width: [200, 300, 400, 600],
     depth: (w) => [300, 400, 500, 600, 800, 1000].filter((d) => d >= w),
@@ -8751,7 +8836,7 @@ function BoothSimulator() {
         Array.isArray(p.levels)
           ? p.levels.map((l) => `${l.h}${l.style}`).join('.')
           : ''
-      }-${p.hangers || ''}-${p.cornerJoin || ''}-${p.staffName || ''}|${p.staffSay ?? ''}|${p.staffGlasses ? 'G' : ''}${p.staffHair || ''}${p.staffShirt || ''}-${
+      }-${p.hangers || ''}-${p.cornerJoin || ''}${p.cornerSide || ''}-${p.staffName || ''}|${p.staffSay ?? ''}|${p.staffGlasses ? 'G' : ''}${p.staffHair || ''}${p.staffShirt || ''}-${
         p.showItems
           ? `items${propsReady ? 'R' : ''}${JSON.stringify(p.itemPicks || '')}${p.baseItem || ''}`
           : ''
@@ -10571,6 +10656,31 @@ function PropertyPanel({
             </div>
           </Field>
         )}
+        {tpl.type === 'corner' && (
+          <Field label={tr('Extension side')}>
+            <div className="flex gap-1.5">
+              {[
+                ['left', 'Left'],
+                ['right', 'Right'],
+              ].map(([v, label]) => (
+                <button
+                  key={v}
+                  onClick={() => update({ cornerSide: v })}
+                  className={`flex-1 text-xs py-1.5 rounded border transition ${
+                    (product.cornerSide === 'left' ? 'left' : 'right') === v
+                      ? 'border-gray-900 bg-gray-900 text-white'
+                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  {tr(label)}
+                </button>
+              ))}
+            </div>
+            <div className="text-[11px] text-gray-500 mt-1 leading-snug">
+              {tr('Sold as a set: main unit along the back wall, extension joined to its front with corner brackets.')}
+            </div>
+          </Field>
+        )}
         {isLevelProduct(tpl) && specOfProduct(product) === HH && (tpl.type === 'garment' || tpl.type === 'shelf') && (
           <Field label={tr('Corner join')}>
             <div className="flex gap-1.5">
@@ -10639,7 +10749,7 @@ function PropertyPanel({
             ))}
           </div>
         </Field>
-        {tpl.brand === 'HOMEDANT HOUSE' && (
+        {tpl.brand === 'HOMEDANT HOUSE' && tpl.type !== 'corner' && (
           <Field label={tr('Shelf style (all levels)')}>
             <div className="flex gap-1.5">
               {['basic', 'basket'].map((c) => (
@@ -10812,7 +10922,7 @@ function NumInput({ label, valueMM, unit, onChange }) {
 }
 
 const BUYER_TEMPLATES = PRODUCT_LIBRARY.filter(
-  (t) => (t.brand === 'HOMEDANT HOUSE' && t.type !== 'cabinet') || (t.brand === 'SPEEDRACK' && !t.hidden)
+  (t) => (t.brand === 'HOMEDANT HOUSE' && t.type !== 'cabinet' && t.type !== 'corner') || (t.brand === 'SPEEDRACK' && !t.hidden)
 );
 /* Buyer-facing names. Buyer material goes overseas, where the SPEEDRACK
    line is sold as HOMEDANT and the light rack as MAX 200, so the word
@@ -11511,6 +11621,21 @@ function ProductThumb({ type, tpl, product }) {
         <rect x="5" y="3" width="14" height="18" rx="0.5" />
         <line x1="6" y1="7" x2="18" y2="7" />
         <line x1="5" y1="19" x2="19" y2="19" />
+      </svg>
+    );
+  }
+  if (type === 'corner') {
+    // seen from above: the main unit along the back, the extension in front of one end
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        className={common}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.4"
+      >
+        <path d="M3 4 H21 V20 H13 V11 H3 Z" />
+        <line x1="13" y1="11" x2="21" y2="11" />
       </svg>
     );
   }
