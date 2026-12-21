@@ -1515,6 +1515,44 @@ const KO = {
   "Design library": "디자인 보관함",
   "Open JSON file": "JSON 파일 열기",
   "Product list for ERP (CSV)": "ERP용 제품 목록 (CSV)",
+  "BOM, cost, issue request, CIPL (team)": "BOM·원가·기타출고·CIPL (사내)",
+  "BOM and cost (team only)": "BOM·원가 (사내 전용)",
+  "Product": "제품",
+  "Standard cost": "표준원가",
+  "Costs are company confidential. Enter the team password to open them.": "원가는 사내 기밀이에요. 팀 비밀번호를 넣어야 열려요.",
+  "Team password": "팀 비밀번호",
+  "Opening...": "여는 중...",
+  "Wrong password": "비밀번호가 틀렸어요",
+  "Could not open the cost data": "원가 데이터를 열지 못했어요",
+  "No shelving in this layout.": "이 배치에는 선반이 없어요.",
+  "ERP item": "ERP 품번",
+  "Unit cost": "1대 원가",
+  "Amount": "금액",
+  "L": "단",
+  "Total (standard cost, KRW)": "합계 (표준원가, 원)",
+  "No standard cost (counted as 0)": "표준원가 없음 (0원 처리)",
+  "Issue request (ERP upload)": "기타출고 요청 (ERP 업로드)",
+  "parts, one row each, in the ERP issue request columns": "개 부품, 기타출고요청입력 양식 그대로",
+  "Issue type": "기타출고구분",
+  "Activity center": "활동센터",
+  "Note": "비고",
+  "Making...": "만드는 중...",
+  "Issue request (xlsx)": "기타출고 요청서 (xlsx)",
+  "CIPL (exhibition shipping)": "CIPL (박람회 선적)",
+  "Value = standard cost ÷ exchange rate. Weights and box sizes are left blank to fill in.": "금액 = 표준원가 ÷ 환율. 무게와 박스 치수는 비워 두니 채워 주세요.",
+  "KRW per US$": "환율 (원/달러)",
+  "Boxes": "박스 수",
+  "Exhibition": "박람회",
+  "Booth No.": "부스 번호",
+  "Hall": "홀",
+  "Contact": "출장자/연락처",
+  "Port of loading": "선적항",
+  "Port of destination": "도착항",
+  "Description": "물품명",
+  "Catalogues (EA)": "카탈로그 (EA)",
+  "Catalogue US$ each": "카탈로그 단가 (US$)",
+  "CIPL (xlsx)": "CIPL (xlsx)",
+  "Cost and BOM detail (xlsx)": "원가·BOM 상세 (xlsx)",
   "Quick setup": "빠른 배치",
   "Lock design": "디자인 고정",
   "(copy)": "(복사본)",
@@ -6637,6 +6675,8 @@ function StartScreen() {
 
 // lifestyle photo mode: its own screen, loaded only when it is opened
 const PhotoStudio = React.lazy(() => import('./PhotoStudio.jsx'));
+// team-only BOM, cost, issue request and CIPL (the cost data is encrypted)
+const ErpPanel = React.lazy(() => import('./ErpPanel.jsx'));
 export default function SimulatorApp() {
   if (!APP_MODE) return <StartScreen />;
   if (APP_MODE === 'photo')
@@ -8440,6 +8480,7 @@ function BoothSimulator() {
   // current layout name (used in exported PNG filenames)
   const [layoutName, setLayoutName] = useState('layout1');
   const [openMenu, setOpenMenu] = useState(null); // header menus and booth settings
+  const [erpOpen, setErpOpen] = useState(null); // BOM and cost panel: the rows it shows
   // buyer configurator: one product, optionally shown in several colours
   const [buyerBase, setBuyerBase] = useState(() => (BUYER_MODE ? newBuyerProduct(BUYER_TEMPLATES[0]) : null));
   const [buyerCompare, setBuyerCompare] = useState([]);
@@ -9427,7 +9468,8 @@ function BoothSimulator() {
      per identical unit with its count. No prices or parts: the BOM, the
      standard cost and the ERP 기타출고 sheet are made from this list
      outside the app (see 인수인계/BOM도구).                             */
-  const saveProductList = () => {
+  // the shelving in the layout, one entry per identical unit (ERP list, BOM)
+  const productRows = () => {
     const rows = new Map();
     products.forEach((p) => {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
@@ -9456,12 +9498,20 @@ function BoothSimulator() {
       r.qty += 1;
       rows.set(key, r);
     });
+    return [...rows.values()].map(({ line, qty }) => {
+      const [product, productId, brand, width, depth, height, levels, frame, board, options] = line;
+      return { line, product, productId, brand, width, depth, height, levels, frame, board, options, qty };
+    });
+  };
+
+  const saveProductList = () => {
+    const rows = productRows();
     const esc = (v) => {
       const t = String(v ?? '');
       return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
     };
     const head = ['Product', 'Product ID', 'Brand', 'Width', 'Depth', 'Height', 'Levels', 'Frame', 'Board', 'Options', 'Qty'];
-    const csv = [head, ...[...rows.values()].map((r) => [...r.line, r.qty])].map((r) => r.map(esc).join(',')).join('\r\n');
+    const csv = [head, ...rows.map((r) => [...r.line, r.qty])].map((r) => r.map(esc).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff' + csv + '\r\n'], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -10122,6 +10172,11 @@ function BoothSimulator() {
       className="h-screen w-screen flex flex-col bg-gray-50 text-gray-900 overflow-hidden"
       style={{ fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif' }}
     >
+      {erpOpen && (
+        <React.Suspense fallback={null}>
+          <ErpPanel rows={erpOpen} layoutName={layoutName} tr={tr} lang={lang} onClose={() => setErpOpen(null)} />
+        </React.Suspense>
+      )}
       {/* TOP BAR: layout on the left, the show in the middle, file
           actions on the right */}
       <header
@@ -10260,6 +10315,14 @@ function BoothSimulator() {
                 }}
               >
                 <Download className="w-3.5 h-3.5" /> {tr('Product list for ERP (CSV)')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setOpenMenu(null);
+                  setErpOpen(productRows());
+                }}
+              >
+                <Download className="w-3.5 h-3.5" /> {tr('BOM, cost, issue request, CIPL (team)')}
               </MenuItem>
             </MenuButton>
             <button
