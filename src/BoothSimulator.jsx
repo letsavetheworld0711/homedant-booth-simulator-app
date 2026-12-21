@@ -3174,7 +3174,8 @@ function addTierBoards(group, w, d, h, tiers, boardMat, opts = {}) {
   // Top board top   = h
   const isHH = !!(frameMat.userData && frameMat.userData.hh);
   const S = isHH ? specOf(frameMat) : null;
-  if (S && S.board) thickness = S.board;
+  if (opts.boardT) thickness = opts.boardT; // a set with its own board (cabinet shelf: 6T)
+  else if (S && S.board) thickness = S.board;
   const yBoardBottom = isHH
     ? S.bottomGap + S.beamH + thickness / 2
     : bottomLift + beamH + thickness / 2;
@@ -4903,7 +4904,8 @@ function buildDrawer(group, p, tpl) {
    bottom opening is closed by two 400 x 400 sliding doors (9T, on a
    798 mm floor rail, upper door guard, round rubber knobs) with 6T side
    and back covers 400 mm tall. White set: mint doors, light wood covers
-   (189615); black set: green doors (574C), black covers (4280-5).       */
+   (189615); black set: green doors (574C), black covers (4280-5).
+   Its three boards are 6T like the ERP set, not the 9T of other units. */
 function buildCabinet(group, p, tpl) {
   const w = p.width * MM_TO_M,
     d = p.depth * MM_TO_M,
@@ -4913,7 +4915,8 @@ function buildCabinet(group, p, tpl) {
   const tiers = 3;
   hh.barLevels = [2];
   addPosts(group, w, d, h, mats.frame, 0.025, { postMat: mats.postMat });
-  addTierBoards(group, w, d, h, tiers, mats.board, { frameMat: mats.frame });
+  // the set's boards are 6T (ERP: 공용/6T/합판 800*400*6T x3), not the usual 9T
+  addTierBoards(group, w, d, h, tiers, mats.board, { frameMat: mats.frame, boardT: 0.006 });
   addHHHangerBar(group, w, d, mats.frame, tiers, 2);
 
   const lv = hhResolveLevels(p, tiers);
