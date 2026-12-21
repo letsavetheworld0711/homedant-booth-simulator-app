@@ -7192,21 +7192,22 @@ function hd26CoatUV(geometry) {
   geometry.setAttribute('uv',new THREE.BufferAttribute(uv,2));
 }
 function hd26Finish(m,finish,geometry) {
-  const silver=finish==='silver', white=finish==='white', board=finish==='laminate';
+  const silver=finish==='silver', white=finish==='white', board=finish==='laminate', black=finish==='black';
   m.userData.finish=silver?'metal':board?'laminate':'paint';
   m.userData.boothFinish=finish;
-  m.metalness=silver?.86:board?0:white?.045:.08;
-  m.roughness=silver?.19:board?.65:white?.26:.68;
+  // black powder coat: satin, the same fine coat grain as the white one;
+  // its form shows in the soft sheen the faces take from the room
+  m.metalness=silver?.86:board?0:white?.045:0;
+  m.roughness=silver?.19:board?.65:white?.26:.5;
   if(FRAME_ENV) {
     m.envMap=FRAME_ENV;
-    m.envMapIntensity=silver?.49:white?.17:board?.08:.15;
+    m.envMapIntensity=silver?.49:white?.17:board?.08:.2;
   }
-  if(geometry && (white||silver)) {
+  if(geometry && (white||silver||black)) {
     hd26CoatUV(geometry);
     m.normalMap=hd26CoatTexture();
-    m.normalScale.setScalar(silver?.026:.065);
+    m.normalScale.setScalar(silver?.026:black?.05:.065);
   }
-  if(finish==='black')return applyFrameEnv(m);
   // The original r128 view writes linear RGB directly to the canvas.
   // Model soft studio bounce on the painted parts, with a highlight
   // shoulder. Multiply by the surface colour to preserve slot occlusion.
@@ -7225,6 +7226,13 @@ function hd26Finish(m,finish,geometry) {
     vec3 hdMirror=diffuseColor.rgb * min(.98,hdSweep) * vec3(.94,.968,1.0);
     hdMirror+=.64*(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
     gl_FragColor.rgb=mix(hdMirror,vec3(1.0),hdShine/(hdShine+1.08));
+  ` : black ? `
+    // black powder coat: keep the body black, let the satin sheen show the
+    // faces and folds without washing the colour out to grey
+    vec3 hdLight = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) / max(diffuseColor.rgb,vec3(.01));
+    vec3 hdPaint = diffuseColor.rgb * (1.0 - .5*exp(-2.0*hdLight));
+    vec3 hdHighlight = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+    gl_FragColor.rgb = hdPaint + (vec3(1.0)-hdPaint) * (1.0-exp(-1.0*hdHighlight));
   ` : `
     vec3 hdLight = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) / max(diffuseColor.rgb,vec3(.01));
     vec3 hdBounce = 1.0 - .64*exp(-2.18*hdLight);
@@ -7242,7 +7250,7 @@ function hd26NativeFinish(group,p,b){
   // Native meshes cover custom builds, rolling MAX 200 and the simplified
   // geometry switch. Do not recolour the contents, wheels or accessories.
   const silver=p.frameColor==='silver' && (p.productId==='lr_shelf'||p.productId==='lr_rolling');
-  if(!silver && (p.frameColor!=='white'||BUYER_MODE||isRoom(b)||b.style==='studio'))return;
+  if(!silver && ((p.frameColor!=='white'&&p.frameColor!=='black')||BUYER_MODE||isRoom(b)||b.style==='studio'))return;
   const seen=new Set();
   group.traverse(child=>{
     if(!child.isMesh || child.userData.sharedAsset)return;
@@ -7253,6 +7261,7 @@ function hd26NativeFinish(group,p,b){
         if(!mat.map)mat.color.setHex(frameHexOf('silver'));
         hd26Finish(mat,'silver');
       }else if(isLightHex(mat.color.getHex()))hd26Finish(mat,'white');
+      else if(p.frameColor==='black')hd26Finish(mat,'black');
     }
   });
 }
