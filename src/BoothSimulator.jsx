@@ -320,13 +320,16 @@ const PRODUCT_LIBRARY = [
     category: 'Cabinet Shelf',
     name: 'House Cabinet Shelf',
     type: 'cabinet',
-    defaultSize: { width: 900, depth: 400, height: 1800 },
-    sizeOptions: HOMEDANT_HOUSE_SIZES,
-    tierOptions: [3, 4],
-    defaultTier: 4,
+    // the one door set in use in the ERP: H1H611CE0804183 (white, mint
+    // doors) / H1H611BF0804183 (black, green doors), 800*400*1800*3S -
+    // a hanger level on top, a sliding-door cabinet at the bottom
+    defaultSize: { width: 800, depth: 400, height: 1800 },
+    sizeOptions: { width: [800], depth: [400], height: [1800] },
+    tierOptions: [3],
+    defaultTier: 3,
     frameColors: ['black', 'white'],
     boardColors: ['wood', 'white'],
-    addOns: ['cabinet', 'drawer'],
+    addOns: [],
   },
 
   {
@@ -2051,7 +2054,12 @@ const HH_LEVEL_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 
 // products that can be dressed with display items
 const HH_ITEM_TYPES = ['shelf', 'open_base', 'garment', 'rolling', 'pegboard', 'drawer', 'trolley'];
 const HH_DRAWER_TOP = 515; // board over the drawers when there are two
-const HH_DRAWER_PITCH = 180; // one drawer: 175 mm front + 5 mm gap
+const HH_DRAWER_PITCH = 180;
+// cabinet shelf: board over the cabinet. The ERP set has 400 mm doors on a
+// 15.5 mm floor rail with a door guard under the beam above; the level
+// height itself is not in the ERP - this is the lowest 33 mm slot that
+// clears door, rail and beam (assumed, check against the real set).
+const HH_CAB_TOP = 607; // one drawer: 175 mm front + 5 mm gap
 const HH_DRAWER_Y0 = 93; // bottom of the lowest drawer front
 const HH_LEVEL_MIN = 112; // lowest level: 50 gap + 53 beam + 9 board
 const HH_LEVEL_STEP = 33; // slot pitch
@@ -2133,6 +2141,13 @@ function levelRule(p) {
 function hhDefaultLevels(p, tiers) {
   const n = tiers || p.tier || 1;
   const LMIN = levelRule(p).min;
+  // cabinet shelf: bottom board, the board over the cabinet, the top
+  if (p.productId === 'hh_cabinet')
+    return [
+      { h: LMIN, style: 'basic' },
+      { h: Math.min(HH_CAB_TOP, p.height - HH_LEVEL_GAP), style: 'basic' },
+      { h: p.height, style: 'basic' },
+    ];
   // drawer hanger: one board over the drawers, one at the top
   if (p.productId === 'hh_drawer')
     return [
@@ -4882,103 +4897,65 @@ function buildDrawer(group, p, tpl) {
   addPostFeet(group, w, d, mats.foot, 0.025);
 }
 
+/* House Cabinet Shelf, from the ERP set 800*400*1800*3S (H1H611):
+   three levels; the top one carries the hanger beams and an 800 rod, the
+   bottom opening is closed by two 400 x 400 sliding doors (9T, on a
+   798 mm floor rail, upper door guard, round rubber knobs) with 6T side
+   and back covers 400 mm tall. White set: mint doors, light wood covers
+   (189615); black set: green doors (574C), black covers (4280-5).       */
 function buildCabinet(group, p, tpl) {
   const w = p.width * MM_TO_M,
     d = p.depth * MM_TO_M,
     h = p.height * MM_TO_M;
-  const perforated = tpl.brand === 'SPEEDRACK';
-  const mats = makeMaterials(p, {
-    perforated,
-    house: tpl.brand === 'HOMEDANT HOUSE',
-  });
+  const mats = makeMaterials(p, { house: true });
+  const hh = mats.frame.userData.hh;
+  const tiers = 3;
+  hh.barLevels = [2];
   addPosts(group, w, d, h, mats.frame, 0.025, { postMat: mats.postMat });
+  addTierBoards(group, w, d, h, tiers, mats.board, { frameMat: mats.frame });
+  addHHHangerBar(group, w, d, mats.frame, tiers, 2);
 
-  // The upper section stays open shelving. The cabinet occupies the
-  // lower ~30% with a 2-sliding-door front + wood side panels.
-  const tiers = p.tier || tpl.defaultTier;
-  // Render the tier boards but skip the very bottom (cabinet sits there).
-  addTierBoards(group, w, d, h, tiers, mats.board, {
-    skipBottom: true,
-    frameMat: mats.frame,
+  const lv = hhResolveLevels(p, tiers);
+  const floorY = lv[0].h * MM_TO_M; // top of the bottom board
+  const coverH = 0.4;
+  // the covers and doors span the inside of the frame: 67 mm less than the
+  // outside size (ERP: back cover 753 for 800, side cover 353 for 400)
+  const inW = w - 0.067,
+    inD = d - 0.067;
+  const white = p.frameColor !== 'black';
+  const doorMat = applySurface(
+    new THREE.MeshStandardMaterial({ color: white ? 0x9fd8cf : 0x4f6b4a, metalness: 0, roughness: 0.55 }),
+    'paint'
+  );
+  const coverMat = new THREE.MeshStandardMaterial({ color: white ? 0xffffff : 0x1e1e20, metalness: 0, roughness: 0.7 });
+  if (white) coverMat.map = makeWoodTexture().clone();
+  const T6 = 0.006,
+    T9 = 0.009;
+  // back and side covers
+  hhAdd(group, new THREE.BoxGeometry(inW, coverH, T6), coverMat, 0, floorY + coverH / 2, -inD / 2 + T6 / 2);
+  [-1, 1].forEach((sx) =>
+    hhAdd(group, new THREE.BoxGeometry(T6, coverH, inD), coverMat, sx * (inW / 2 - T6 / 2), floorY + coverH / 2, 0)
+  );
+  // floor rail with two tracks, and the upper door guard in the middle
+  const railZ = inD / 2 - 0.0135;
+  hhAdd(group, new THREE.BoxGeometry(inW, 0.0155, 0.0265), mats.frame, 0, floorY + 0.0155 / 2, railZ);
+  hhAdd(group, new THREE.BoxGeometry(0.11, 0.0221, 0.0372), mats.frame, 0, floorY + 0.0155 + coverH - 0.011, railZ);
+  // two 400 x 400 doors in the two tracks, overlapping in the middle
+  const doorW = 0.4,
+    doorGeo = new THREE.BoxGeometry(doorW, coverH, T9);
+  const knobGeo = new THREE.CylinderGeometry(0.0225, 0.0225, 0.011, 24);
+  knobGeo.rotateX(Math.PI / 2);
+  const knobMat = applySurface(
+    new THREE.MeshStandardMaterial({ color: white ? 0xf2f2f0 : 0x1a1a1a, metalness: 0, roughness: 0.7 }),
+    'cap'
+  );
+  [-1, 1].forEach((sx, k) => {
+    const x = sx * (inW / 2 - doorW / 2);
+    const z = railZ + (k === 0 ? -0.006 : 0.006);
+    const yc = floorY + 0.005 + coverH / 2;
+    hhAdd(group, doorGeo, doorMat, x, yc, z);
+    hhAdd(group, knobGeo, knobMat, x + sx * (doorW / 2 - 0.05), yc, z + T9 / 2 + 0.0055);
   });
-
-  // --- lower cabinet box ---
-  const cabH = h * 0.3;
-  const cabTopY = cabH; // top of the cabinet
-  const bodyW = w - 0.05;
-  const bodyD = d - 0.05;
-
-  // door color rule: white frame -> mint, black frame -> dark green
-  const isWhite = p.frameColor === 'white';
-  const doorColor = isWhite ? 0x9fd8cf : 0x4f6b4a; // mint / dark green
-  const doorMat = new THREE.MeshStandardMaterial({
-    color: doorColor,
-    metalness: 0.15,
-    roughness: 0.55,
-  });
-  // wood side panels (use the shared wood texture for consistency)
-  const sideMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    metalness: 0.05,
-    roughness: 0.7,
-  });
-  {
-    sideMat.map = makeWoodTexture().clone();
-  }
-
-  // cabinet top board (wood) — gives the "tabletop" surface
-  const topGeo = new THREE.BoxGeometry(bodyW, 0.014, bodyD);
-  const topBoard = new THREE.Mesh(topGeo, mats.board);
-  topBoard.position.set(0, cabTopY - 0.007, 0);
-  topBoard.castShadow = true;
-  topBoard.receiveShadow = true;
-  group.add(topBoard);
-
-  // two wood side panels
-  const sideGeo = new THREE.BoxGeometry(0.014, cabH - 0.02, bodyD);
-  [-bodyW / 2 + 0.007, bodyW / 2 - 0.007].forEach((sx) => {
-    const s = new THREE.Mesh(sideGeo, sideMat);
-    s.position.set(sx, cabH / 2, 0);
-    s.castShadow = true;
-    s.receiveShadow = true;
-    group.add(s);
-  });
-
-  // back panel (frame colour)
-  const backGeo = new THREE.BoxGeometry(bodyW - 0.028, cabH - 0.02, 0.01);
-  const back = new THREE.Mesh(backGeo, mats.frame);
-  back.position.set(0, cabH / 2, -bodyD / 2 + 0.006);
-  group.add(back);
-
-  // two sliding doors on the front, slightly overlapping in the middle
-  const doorW = (bodyW - 0.028) / 2 + 0.012;
-  const doorH = cabH - 0.045;
-  const doorGeo = new THREE.BoxGeometry(doorW, doorH, 0.012);
-  const doorL = new THREE.Mesh(doorGeo, doorMat);
-  doorL.position.set(-bodyW / 4 + 0.006, cabH / 2, bodyD / 2 - 0.01);
-  doorL.castShadow = true;
-  group.add(doorL);
-  const doorR = new THREE.Mesh(doorGeo, doorMat);
-  doorR.position.set(bodyW / 4 - 0.006, cabH / 2, bodyD / 2 - 0.022);
-  doorR.castShadow = true;
-  group.add(doorR);
-
-  // small round door handles
-  const handleMat = new THREE.MeshStandardMaterial({
-    color: isWhite ? 0x888888 : 0x111111,
-    metalness: 0.6,
-    roughness: 0.4,
-  });
-  const hGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.012, 12);
-  const h1 = new THREE.Mesh(hGeo, handleMat);
-  h1.rotation.x = Math.PI / 2;
-  h1.position.set(-0.03, cabH / 2, bodyD / 2 - 0.002);
-  group.add(h1);
-  const h2 = new THREE.Mesh(hGeo, handleMat);
-  h2.rotation.x = Math.PI / 2;
-  h2.position.set(0.03, cabH / 2, bodyD / 2 - 0.014);
-  group.add(h2);
-
   addPostFeet(group, w, d, mats.foot, 0.025);
 }
 
@@ -6631,6 +6608,7 @@ const SIZE_CATALOG = {
   hh_open: { width: stepList(300, 1200), depth: upToWidth([300, 400, 500, 600]), height: stepList(900, 2100, 150) },
   // the steel drawers only fit an 800 wide frame
   hh_drawer: { width: [800], depth: () => [500, 600], height: [1950, 2100] },
+  hh_cabinet: { width: [800], depth: () => [400], height: [1800] },
   hh_rolling: { width: stepList(400, 1200), depth: withExport(upToWidth([400, 500, 600])), height: stepList(600, 1800, 150) },
   hh_pegboard: { width: [400, 600, 800], depth: () => [400], height: HH_HEIGHTS },
   hh_trolley: { width: stepList(400, 1200), depth: () => [400], height: [600, 750, 900] },
