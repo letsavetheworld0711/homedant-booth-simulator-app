@@ -196,8 +196,20 @@ export function setCost(data, no) {
   return { cost: Math.round(sum), missing };
 }
 
-// rows -> lines with sets and cost, plus the parts to issue
-export function computeBom(rows, data) {
+// packing consumables of the online sets (foam sheets, pads, tags, box
+// stickers): the exhibition kits are packed by the warehouse, not in them
+export const isConsumable = (name) => /^\[소모품\]/.test(name || '');
+// spare parts go with every part line, but not with the tool
+const noSpare = (name) => /망치/.test(name || '');
+const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
+const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
+
+// rows -> lines with sets, cost, weight and parts, plus the parts to issue.
+// opt.excludeConsumables leaves packing consumables out of parts and cost,
+// opt.spares adds that many spare pieces to every part line.
+export function computeBom(rows, data, opt = {}) {
+  const excl = opt.excludeConsumables !== false;
+  const spares = Math.max(0, Math.round(opt.spares || 0));
   const lines = [];
   const parts = new Map();
   const missing = new Set();
@@ -205,28 +217,82 @@ export function computeBom(rows, data) {
   rows.forEach((row, i) => {
     const m = matchRow(row, data);
     let unit = 0;
+    let weight = 0;
+    const own = new Map(); // this line's parts for one unit
     const sets = m.items.map((it) => {
-      const sc = setCost(data, it.no);
-      sc.missing.forEach((x) => missing.add(x));
-      unit += (sc.cost || 0) * it.per;
+      let cost = 0;
       (data.bom[it.no] || []).forEach(([sub, q]) => {
-        const p = parts.get(sub) || { no: sub, qty: 0 };
-        p.qty += q * it.per * row.qty;
-        parts.set(sub, p);
+        const info = partInfo(data, sub);
+        if (excl && isConsumable(info[0])) return;
+        const c = unitCost(data, sub);
+        if (c === null) missing.add(sub);
+        cost += (c || 0) * q;
+        weight += (info[4] || 0) * q * it.per;
+        own.set(sub, (own.get(sub) || 0) + q * it.per);
       });
-      return { ...it, cost: sc.cost };
+      unit += cost * it.per;
+      return { ...it, cost: data.bom[it.no] ? Math.round(cost) : null };
     });
+    unit = Math.round(unit);
     total += unit * row.qty;
-    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty });
+    const lineParts = [...own.entries()]
+      .map(([no, q]) => {
+        const info = partInfo(data, no);
+        const need = Math.ceil(q * row.qty - 1e-9);
+        const spare = need > 0 && !noSpare(info[0]) ? spares : 0;
+        return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0 };
+      })
+      .sort(byName);
+    lineParts.forEach((p) => {
+      const t = parts.get(p.no) || { no: p.no, name: p.name, spec: p.spec, unit: p.unit, need: 0, spare: 0, qty: 0 };
+      t.need += p.need;
+      t.spare += p.spare;
+      t.qty += p.qty;
+      parts.set(p.no, t);
+    });
+    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, parts: lineParts });
   });
   const partList = [...parts.values()]
     .map((p) => {
-      const info = data.parts[p.no] || [p.no, '', 'EA', null];
       const c = unitCost(data, p.no);
-      return { no: p.no, name: info[0], spec: info[1], unit: info[2], qty: Math.round(p.qty * 1000) / 1000, cost: c, amount: c === null ? null : c * p.qty };
+      return { ...p, cost: c, amount: c === null ? null : c * p.qty };
     })
-    .sort((a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true }));
+    .sort(byName);
   return { lines, parts: partList, total, missing: [...missing] };
+}
+
+// ---------------------------------------------------------------- packing
+export const boxLetter = (i) => (i < 26 ? String.fromCharCode(65 + i) : `${String.fromCharCode(64 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`);
+// a box of shelving parts the warehouse can lift: about 30 kg
+export const defaultBoxesPerUnit = (line) => Math.max(1, Math.ceil((line.weight || 0) / 30));
+export const lineKey = (row) => row.line.join('|');
+
+// the boxes of the shipment: letter per product line, numbered boxes
+export function packingBoxes(result, boxesPer = {}) {
+  const boxes = [];
+  result.lines.forEach((l, i) => {
+    if (!l.parts.length) return;
+    const per = boxesPer[lineKey(l.row)] || defaultBoxesPerUnit(l);
+    const n = per * l.row.qty;
+    for (let k = 1; k <= n; k++) {
+      boxes.push({ id: `${boxLetter(i)}-${k}`, letter: boxLetter(i), line: l, est: Math.round(((l.weight * l.row.qty) / n) * 10) / 10 });
+    }
+  });
+  return boxes;
+}
+
+export function packingTotals(boxes, meas = {}, pallet = {}) {
+  let net = 0;
+  let measured = 0;
+  boxes.forEach((b) => {
+    const kg = +(meas[b.id] && meas[b.id].kg);
+    if (kg > 0) {
+      net += kg;
+      measured += 1;
+    }
+  });
+  const gross = net + (+pallet.kg || 0) * (+pallet.count || 1);
+  return { net: Math.round(net * 100) / 100, gross: Math.round(gross * 100) / 100, measured, boxes: boxes.length };
 }
 
 // notes in Korean for the team (panel in Korean, cost workbook)
@@ -275,7 +341,8 @@ export async function buildIssueWorkbook(data, result, opt) {
     const r = 3 + i;
     if (r > 3) copyStyle(ws, 3, r, 11);
     const q = Math.ceil(p.qty - 1e-9);
-    ws.getRow(r).values = [p.name, p.no, p.spec, p.unit, q, opt.issueType, p.unit, q, opt.center, opt.note || '', ''];
+    const note = [opt.note, p.spare ? `여유분 ${p.spare}` : ''].filter(Boolean).join(' / ');
+    ws.getRow(r).values = [p.name, p.no, p.spec, p.unit, q, opt.issueType, p.unit, q, opt.center, note, ''];
   });
   return wb.xlsx.writeBuffer();
 }
@@ -299,8 +366,18 @@ export async function buildCiplWorkbook(data, result, opt) {
   }
   const boxes = Math.max(1, Math.round(opt.boxes || 1));
   const usd = result.total / (opt.fx || 1);
-  set('B15', '1');
-  set('C15', 1);
+  const pal = opt.pallet || {};
+  const cases = Math.max(1, Math.round(+pal.count || 1));
+  set('B15', cases > 1 ? `1-${cases}` : '1');
+  set('C15', cases);
+  if (+pal.l) set('D15', +pal.l);
+  if (+pal.w) set('E15', +pal.w);
+  if (+pal.h) set('F15', +pal.h);
+  if (cases > 1) set('G15', { formula: 'C15*F15*E15*D15/1000000' });
+  if (opt.totals && opt.totals.net > 0) {
+    set('H15', opt.totals.net);
+    set('I15', opt.totals.gross);
+  }
   set('J15', opt.hs);
   set('K15', `${opt.desc} (${boxes} Box)`);
   set('N15', boxes);
@@ -362,6 +439,7 @@ export async function buildCostWorkbook(data, result, opt) {
     l.sets.forEach((s) =>
       (data.bom[s.no] || []).forEach(([sub, q]) => {
         const info = data.parts[sub] || [sub, '', 'EA', null];
+        if (opt.excludeConsumables !== false && isConsumable(info[0])) return;
         const c = unitCost(data, sub);
         b.addRow([l.line, l.row.product, s.no, `${s.name} ${s.spec}`, s.per, sub, info[0], info[1], q, info[2], c, l.row.qty, q * s.per * l.row.qty, c === null ? null : c * q * s.per * l.row.qty]);
         b.getRow(b.rowCount).getCell(11).numFmt = won;
@@ -370,6 +448,84 @@ export async function buildCostWorkbook(data, result, opt) {
       })
     )
   );
+  return wb.xlsx.writeBuffer();
+}
+
+// the warehouse checklist: what goes in each product's boxes (tick it off
+// while packing) and a sheet to write each box's size and weight
+export async function buildChecklistWorkbook(data, result, boxes, opt) {
+  const ExcelJS = await excel();
+  const wb = new ExcelJS.Workbook();
+  const thin = { style: 'thin', color: { argb: 'FF999999' } };
+  const border = { top: thin, left: thin, bottom: thin, right: thin };
+  const grey = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFEFEF' } };
+  const page = (ws, landscape) => {
+    ws.pageSetup = { paperSize: 9, orientation: landscape ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } };
+    ws.headerFooter.oddFooter = '&L&8' + (opt.title || '') + '&R&8&P / &N';
+  };
+  const cells = (ws, r, from, to, style) => {
+    for (let c = from; c <= to; c++) Object.assign(ws.getRow(r).getCell(c), style);
+  };
+
+  const a = wb.addWorksheet('포장 체크리스트');
+  page(a, false);
+  [['박스', 8], ['품번', 16], ['품명', 34], ['규격', 18], ['필요', 7], ['여유', 7], ['출고', 7], ['담음', 7], ['확인', 7]].forEach(([, w], i) => (a.getColumn(i + 1).width = w));
+  a.addRow([`포장 체크리스트 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
+  a.addRow([`${opt.date || ''}  ·  제품 ${result.lines.filter((l) => l.parts.length).length}종 ${result.lines.reduce((s, l) => s + (l.parts.length ? l.row.qty : 0), 0)}대  ·  박스 ${boxes.length}개  ·  예상 무게 ${Math.round(boxes.reduce((s, b) => s + b.est, 0))} kg`]);
+  a.addRow(['담음: 창고(포장하는 사람)  ·  확인: 영업 담당  ·  여유분은 현장 예비용']).font = { size: 9, color: { argb: 'FF666666' } };
+  result.lines.forEach((l, i) => {
+    if (!l.parts.length) return;
+    const own = boxes.filter((b) => b.line === l);
+    const r = l.row;
+    a.addRow([]);
+    const t = a.addRow([`${boxLetter(i)}  ${r.product}  ${r.width}×${r.depth}×${r.height}  ${r.levels}단  ${r.frame}  × ${r.qty}대   →  박스 ${own.map((b) => b.id).join(', ')}  (예상 ${Math.round(l.weight * r.qty)} kg)`]);
+    t.font = { bold: true };
+    a.mergeCells(t.number, 1, t.number, 9);
+    t.getCell(1).fill = grey;
+    const h = a.addRow(['박스', '품번', '품명', '규격', '필요', '여유', '출고', '담음', '확인']);
+    h.font = { bold: true, size: 9 };
+    cells(a, h.number, 1, 9, { border });
+    l.parts.forEach((p) => {
+      const row = a.addRow([boxLetter(i), p.no, p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
+      cells(a, row.number, 1, 9, { border });
+      row.getCell(7).font = { bold: true };
+      [5, 6, 7, 8, 9].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center' }));
+    });
+  });
+  a.addRow([]);
+  a.addRow(['출고 합계: 기타출고 요청서와 같은 수량']).font = { size: 9, color: { argb: 'FF666666' } };
+
+  const b = wb.addWorksheet('무게·사이즈 측정');
+  page(b, false);
+  [['박스', 9], ['제품', 40], ['예상 kg', 9], ['가로 cm', 9], ['세로 cm', 9], ['높이 cm', 9], ['무게 kg', 9], ['확인', 7]].forEach(([, w], i) => (b.getColumn(i + 1).width = w));
+  b.addRow([`무게·사이즈 측정 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
+  b.addRow(['재서 적은 뒤 앱(BOM·원가 > 포장·측정)에 그대로 넣으면 CIPL 무게가 채워져요.']).font = { size: 9, color: { argb: 'FF666666' } };
+  b.addRow([]);
+  const hb = b.addRow(['박스', '제품', '예상 kg', '가로 cm', '세로 cm', '높이 cm', '무게 kg', '확인']);
+  hb.font = { bold: true };
+  cells(b, hb.number, 1, 8, { border, fill: grey });
+  const first = hb.number + 1;
+  boxes.forEach((x) => {
+    const m = (opt.meas || {})[x.id] || {};
+    const r = x.line.row;
+    const row = b.addRow([x.id, `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`, x.est, +m.l || null, +m.w || null, +m.h || null, +m.kg || null, '☐']);
+    row.height = 22;
+    cells(b, row.number, 1, 8, { border });
+    row.getCell(8).alignment = { horizontal: 'center' };
+  });
+  const last = b.rowCount;
+  const tot = b.addRow(['합계', `박스 ${boxes.length}개`, { formula: `SUM(C${first}:C${last})` }, '', '', '', { formula: `SUM(G${first}:G${last})` }, '']);
+  tot.font = { bold: true };
+  cells(b, tot.number, 1, 8, { border });
+  b.addRow([]);
+  const pal = opt.pallet || {};
+  const hp = b.addRow(['팔레트', '', '', '가로 cm', '세로 cm', '높이 cm', '무게 kg', '개수']);
+  hp.font = { bold: true };
+  cells(b, hp.number, 1, 8, { border, fill: grey });
+  const pr = b.addRow(['', '팔레트(목재) 자체 무게는 무게 칸에', '', +pal.l || null, +pal.w || null, +pal.h || null, +pal.kg || null, +pal.count || 1]);
+  pr.height = 22;
+  cells(b, pr.number, 1, 8, { border });
+  b.addRow(['', '총중량 (박스 + 팔레트)', '', '', '', '', { formula: `G${tot.number}+G${pr.number}*H${pr.number}` }]).font = { bold: true };
   return wb.xlsx.writeBuffer();
 }
 
