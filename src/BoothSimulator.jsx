@@ -7177,6 +7177,16 @@ function hd26Finish(m,finish,geometry) {
   const silver=finish==='silver', white=finish==='white', board=finish==='laminate', black=finish==='black';
   m.userData.finish=silver?'metal':board?'laminate':'paint';
   m.userData.boothFinish=finish;
+  if(white){
+    // white powder coat: the simulator's own matte paint (the room view's
+    // look, as the booth had before 2026-12-18). The bright studio-bounce
+    // shader washed the frames out to flat white and hid the slots.
+    m.metalness=0; m.roughness=.5;
+    // the booth models' folded sheet is closed: drawing its inner faces
+    // too (double sided) greyed the white frames, so front faces only
+    if(m.vertexColors)m.side=THREE.FrontSide;
+    return applyFrameEnv(m);
+  }
   // black powder coat: satin, the same fine coat grain as the white one;
   // its form shows in the soft sheen the faces take from the room
   m.metalness=silver?.86:board?0:white?.045:0;
@@ -7232,7 +7242,7 @@ function hd26NativeCoat(child,mat,finish){
   // Native parts are built in metres with 0..1 box UVs. Give the painted
   // steel the same coat grain as the booth models (186 mm repeat), but not
   // parts whose UVs carry a map (slots, wood, prints).
-  if(!['white','black','silver'].includes(finish) || mat.map || mat.alphaMap)return;
+  if(!['black','silver'].includes(finish) || mat.map || mat.alphaMap)return;
   const g=child.geometry;
   if(!g?.attributes?.position || !g.attributes.normal)return;
   if(!g.userData.hdCoat){
