@@ -1510,6 +1510,7 @@ const KO = {
   "Save": "저장",
   "Design library": "디자인 보관함",
   "Open JSON file": "JSON 파일 열기",
+  "Product list for ERP (CSV)": "ERP용 제품 목록 (CSV)",
   "Quick setup": "빠른 배치",
   "Paste an inquiry or type sizes, and the units are stood along the walls of a room": "문의 내용을 붙여넣거나 치수를 입력하면 방 벽을 따라 제품을 세워 줍니다",
   "1. Inquiry (optional)": "1. 고객 문의 (선택)",
@@ -9288,6 +9289,55 @@ function BoothSimulator() {
     URL.revokeObjectURL(url);
   };
 
+  /* Product list for the ERP: the shelving in this layout with what decides
+     the item number - type, size, levels, colours and options - one line
+     per identical unit with its count. No prices or parts: the BOM, the
+     standard cost and the ERP 기타출고 sheet are made from this list
+     outside the app (see 인수인계/BOM도구).                             */
+  const saveProductList = () => {
+    const rows = new Map();
+    products.forEach((p) => {
+      const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
+      if (!tpl || !isLevelProduct(tpl)) return;
+      const opts = [];
+      if (tpl.type === 'garment') opts.push(`hangers=${hhHangerCount(p, p.tier || tpl.defaultTier)}`);
+      if (tpl.drawerOptions) opts.push(`drawers=${hhDrawerCount(p)}`);
+      if (tpl.type === 'corner') opts.push(`extension=${p.cornerSide === 'left' ? 'left' : 'right'}`);
+      if (p.cornerJoin) opts.push(`cornerJoin=${p.cornerJoin}`);
+      if (p.shelfStyle === 'basket') opts.push('basket');
+      (p.addOns || []).forEach((a) => opts.push(`addon=${a}`));
+      const line = [
+        tpl.brand === 'HOMEDANT HOUSE' ? tpl.name : `${buyerBrand(tpl)} ${buyerShortName(tpl)}`,
+        tpl.id,
+        buyerBrand(tpl),
+        p.width,
+        p.depth,
+        p.height,
+        p.tier || tpl.defaultTier,
+        p.frameColor,
+        p.boardColor,
+        opts.join(' '),
+      ];
+      const key = line.join('|');
+      const r = rows.get(key) || { line, qty: 0 };
+      r.qty += 1;
+      rows.set(key, r);
+    });
+    const esc = (v) => {
+      const t = String(v ?? '');
+      return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+    };
+    const head = ['Product', 'Product ID', 'Brand', 'Width', 'Depth', 'Height', 'Levels', 'Frame', 'Board', 'Options', 'Qty'];
+    const csv = [head, ...[...rows.values()].map((r) => [...r.line, r.qty])].map((r) => r.map(esc).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv + '\r\n'], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(layoutName || 'homedant_booth').replace(/[^a-zA-Z0-9_-]/g, '_')}_products.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const loadJSON = (file) => {
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -10053,6 +10103,14 @@ function BoothSimulator() {
                 }}
               >
                 <Download className="w-3.5 h-3.5" /> {tr('Layout file (JSON)')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setOpenMenu(null);
+                  saveProductList();
+                }}
+              >
+                <Download className="w-3.5 h-3.5" /> {tr('Product list for ERP (CSV)')}
               </MenuItem>
             </MenuButton>
             <button
