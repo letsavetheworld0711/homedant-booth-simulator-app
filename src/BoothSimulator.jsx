@@ -261,7 +261,7 @@ const PRODUCT_LIBRARY = [
     sizeOptions: { width: [1000, 1200], depth: [1000, 1200], height: [1950, 2100] },
     tierOptions: [2, 3, 4],
     defaultTier: 2,
-    frameColors: ['white'], // only white sets are in the ERP
+    frameColors: ['white', 'black'], // ERP HHUH81-W4W1B9 / -B4B1B9, both in use
     boardColors: ['wood', 'white'],
     addOns: [],
   },
