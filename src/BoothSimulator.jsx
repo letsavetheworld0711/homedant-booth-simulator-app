@@ -10128,10 +10128,11 @@ function BoothSimulator() {
         className="flex-none border-b relative z-30"
         style={{ backgroundColor: UI_PANEL, borderColor: UI_LINE }}
       >
-        <div className="px-4 h-12 grid items-center" style={{ gridTemplateColumns: '1fr auto 1fr' }}>
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Reserve the actions' natural width; the show name takes the remaining space. */}
+        <div className="grid min-h-12 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-center gap-x-2 gap-y-1.5 px-2 py-1.5 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-3 sm:px-3 lg:grid-cols-[auto_minmax(0,1fr)_max-content] xl:px-4 2xl:grid-cols-[1fr_min(24vw,520px)_minmax(max-content,1fr)]">
+          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
             <button onClick={() => openApp(null)} title={tr('Back to start')} className="flex-none">
-              <img src={HOMEDANT_WORDMARK_URL} alt="HOMEDANT" className="h-4" />
+              <img src={HOMEDANT_WORDMARK_URL} alt="HOMEDANT" className="h-3 sm:h-4" />
             </button>
             <span className="text-gray-300">/</span>
             <input
@@ -10139,18 +10140,18 @@ function BoothSimulator() {
               value={layoutName}
               onChange={(e) => setLayoutName(e.target.value)}
               placeholder={tr('layout name')}
-              className="text-sm text-gray-800 bg-transparent border border-transparent hover:border-gray-300 focus:border-gray-400 focus:bg-white rounded px-1.5 py-1 w-36 outline-none"
+              className="text-sm text-gray-800 bg-transparent border border-transparent hover:border-gray-300 focus:border-gray-400 focus:bg-white rounded px-1.5 py-1 min-w-0 w-24 xl:w-36 outline-none"
               title={tr('Used in exported PNG filenames')}
             />
             <button
               onClick={createLayout}
               title={tr('Start a new, empty booth layout')}
-              className="p-1.5 rounded text-gray-500 hover:bg-white hover:text-gray-900"
+              className="shrink-0 p-1.5 rounded text-gray-500 hover:bg-white hover:text-gray-900"
             >
               <FilePlus className="w-4 h-4" />
             </button>
             {saveStatus && (
-              <span className="text-xs text-gray-500 inline-flex items-center gap-1 whitespace-nowrap">
+              <span role="status" className="absolute left-2 top-full inline-flex items-center gap-1 whitespace-nowrap rounded bg-white px-2 py-1 text-xs text-gray-500 shadow-sm sm:static sm:bg-transparent sm:p-0 sm:shadow-none">
                 <Check className="w-3.5 h-3.5" /> {saveStatus}
               </span>
             )}
@@ -10163,16 +10164,16 @@ function BoothSimulator() {
             onChange={(e) => setBooth({ ...booth, show: e.target.value })}
             placeholder={tr('Type the show name')}
             title={tr('Show name')}
-            className="text-center text-base font-semibold text-gray-900 placeholder:text-gray-400 placeholder:font-normal bg-transparent border border-transparent hover:border-gray-300 focus:border-gray-400 focus:bg-white rounded px-3 py-1 outline-none"
-            style={{ width: 'min(42vw, 520px)' }}
+            className="min-w-0 w-full max-w-[520px] justify-self-center text-center text-sm sm:text-base font-semibold text-gray-900 placeholder:text-gray-400 placeholder:font-normal bg-transparent border border-transparent hover:border-gray-300 focus:border-gray-400 focus:bg-white rounded px-1 sm:px-2 py-1 outline-none"
           />
 
-          <div className="flex items-center gap-1.5 justify-end">
+          <div className="relative col-span-2 flex flex-wrap items-center justify-end gap-1.5 whitespace-nowrap sm:flex-nowrap lg:col-span-1 [&>button]:shrink-0 [&>button]:justify-center max-xl:[&>button]:px-2">
             <button
               onClick={() => {
                 setSelectedId(null);
                 setBooth((b) => ({ ...b, locked: !b.locked }));
               }}
+              aria-pressed={!!booth.locked}
               title={tr('Fix the design so nothing moves while you look around. Unlock to edit again.')}
               className={
                 'inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded border ' +
@@ -11344,13 +11345,14 @@ function BoothOverview({ products, warnings, onSelect }) {
 
 function MenuButton({ open, onToggle, icon, label, iconOnly, children }) {
   return (
-    <div className="relative">
+    <div className="flex shrink-0 sm:relative">
       <button
         onClick={onToggle}
         title={iconOnly ? label : undefined}
+        aria-expanded={open}
         className={
           'inline-flex items-center gap-1 text-xs rounded border transition ' +
-          (iconOnly ? 'p-1.5 ' : 'px-2.5 py-1.5 ') +
+          (iconOnly ? 'p-1.5 ' : 'px-2 py-1.5 xl:px-2.5 ') +
           (open ? 'bg-white border-gray-400 text-gray-900' : 'bg-white border-gray-300 text-gray-700 hover:border-gray-400')
         }
       >
@@ -11363,7 +11365,7 @@ function MenuButton({ open, onToggle, icon, label, iconOnly, children }) {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 mt-1 min-w-[200px] bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-40">
+        <div className="absolute right-0 top-full mt-1 min-w-[200px] whitespace-normal bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-40">
           {children}
         </div>
       )}
