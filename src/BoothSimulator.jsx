@@ -1502,6 +1502,24 @@ const KO = {
   "Basic": "기본",
   "Levels": "단",
   "Display": "진열",
+  "Mesh board": "메쉬보드",
+  "Side mesh board": "측면 메쉬보드",
+  "Width × height (mm)": "가로 × 세로 (mm)",
+  "Side depth": "측면 깊이",
+  "Too wide for this side": "선반 깊이 초과",
+  "Not enough height": "장착 높이 부족",
+  "Choose a size to attach a panel.": "규격을 선택하면 선반 옆면에 장착됩니다.",
+  "Panel hidden. Choose a size that fits this shelf.": "현재 선반에 맞지 않아 숨겼습니다. 규격을 다시 선택하세요.",
+  "Panel color": "메쉬보드 색상",
+  "White panel": "백색",
+  "Black panel": "검정",
+  "Side as viewed from the front": "장착 방향 (정면 기준)",
+  "Both sides": "양쪽",
+  "Hang below": "장착 위치",
+  "Level {n}": "{n}단 아래",
+  "2 panels mounted · 2 per set": "2장 장착 · 세트당 2장",
+  "1 panel mounted · 2 per set": "1장 장착 · 세트당 2장",
+  "Remove mesh board": "메쉬보드 제거",
   "Enter position": "위치 직접 입력",
   "Rotate": "회전",
   "In this booth": "부스에 놓인 제품",
@@ -7731,7 +7749,37 @@ const HD26 = (() => {
     g.children.forEach(m=>m.material=m.material.clone());
     return g;
   }
-  Object.assign(globalThis,{shelfSize,shelfHeights,makeShelf});
+  // Mesh dimensions are outside wire to outside wire, in mm. The 6 x 8
+  // openings on the 300 x 400 panel give a 50 mm pitch. Wire gauge and
+  // the two folded clips are visual estimates from the set photograph.
+  function makeMeshBoard(w,h,finish,drop) {
+    const B=batch(), paint=color(frameHexOf(finish));
+    const rim=2, wire=1.45, span=w-2*rim, rise=h-2*rim;
+    for(let i=0;i<=w/50;i++) {
+      const z=span*(i*50/w-.5);
+      B.tube(0,-h/2,z,i===0||i===w/50?rim:wire,rise,paint,'y',10);
+    }
+    for(let j=0;j<=h/50;j++) {
+      const edge=j===0||j===h/50;
+      B.tube(edge?0:2.4,-rim-rise*j*50/h,0,edge?rim:wire,span,paint,'z',10);
+    }
+    // The outer lip catches the top wire. The top return rests on the side rail.
+    for(const z of [-1,1]) {
+      const at=z*(w/2-75);
+      B.box(-3,drop/2-4,at,2,drop+8,18,paint);
+      B.box(-12,drop-1,at,20,2,18,paint);
+      B.box(-21,drop-5,at,2,10,18,paint);
+      B.box(0,-7,at,8,2,18,paint);
+      B.box(3,-3,at,2,8,18,paint);
+    }
+    const board=B.mesh('Mesh board '+w+'x'+h);
+    hd26Finish(board.material,finish);
+    // Both sides of the fine wire profiles are visible through the openings.
+    board.material.side=T.DoubleSide;
+    board.scale.setScalar(MM_TO_M);
+    return board;
+  }
+  Object.assign(globalThis,{shelfSize,shelfHeights,makeShelf,makeMeshBoard});
 })();
 
 ;
@@ -8409,6 +8457,65 @@ function hd26Mesh(p,b) {
   outer.add(rack);
   return outer;
 }
+// Optional side accessory, kept separate from addOns so the detailed shelf
+// and its manually edited counterpart always use the same panel.
+const MESH_BOARDS = [[300,400],[500,600],[400,800]].map(([w,h]) => ({
+  id: w+'x'+h, label: w+' × '+h, w, h,
+}));
+
+function meshBoardOptions(p, booth) {
+  const tpl = PRODUCT_LIBRARY.find(t => t.id === p.productId);
+  if (!isLevelProduct(tpl) || !booth || BUYER_MODE || isRoom(booth) || booth.style === 'studio') return null;
+  const corner = tpl.type === 'corner';
+  const depth = corner ? cornerSetOf(p).half : p.depth;
+  const sides = ['left','right'].filter(side => side !== p.cornerJoin);
+  if (sides.length === 2) sides.push('both');
+  const levels = corner ? hhResolveLevels(p,p.tier || tpl.defaultTier) : hd26Levels(p,booth);
+  // Track the selected beam from the top when levels are moved or added.
+  const offset = tpl.type === 'open_base' ? 1 : 0;
+  const anchors = levels.slice(offset).reverse().map(({h,style},fromTop) => {
+    const drop = specOfProduct(p) === LR_SPEC ? 94 : style === 'basket' ? 62 : 70;
+    return { fromTop, level: levels.length-offset-fromTop, top: h-drop, drop };
+  });
+  const options = MESH_BOARDS.map(size => ({
+    ...size, mounts: anchors.filter(a => size.w <= depth && a.top-size.h >= 0),
+  }));
+  const config = p.meshBoard;
+  const size = options.find(o => o.id === config?.size);
+  const mount = size?.mounts.find(a => a.fromTop === config.fromTop) || size?.mounts[0];
+  const active = mount && sides.includes(config.side) && ['black','white'].includes(config.color)
+    ? { ...config, size, mount } : null;
+  return { depth, sides, options, active };
+}
+
+function addMeshBoards(group, p, booth) {
+  if (!p.meshBoard) return;
+  const active = meshBoardOptions(p,booth)?.active;
+  if (!active) return;
+  const { size, color, side, mount } = active;
+  function attach(unit, sign, x=0, z=0, rot=0) {
+    const o = hhOuterSize(unit);
+    const panel = HD26.makeMeshBoard(size.w,size.h,color,mount.drop);
+    // Stay clear of intermediate rails even when a panel spans several tiers.
+    const dx = sign*(o.width/2+4)*MM_TO_M;
+    const yaw = rot*Math.PI/180;
+    panel.position.set(x+dx*Math.cos(yaw),(mount.top+o.height-unit.height)*MM_TO_M,z-dx*Math.sin(yaw));
+    panel.rotation.y = yaw+(sign < 0 ? Math.PI : 0);
+    group.add(panel);
+  }
+  if (p.productId === 'hh_corner') {
+    // The two free ends belong to different, perpendicular modules.
+    const right = cornerSetOf(p).right;
+    cornerUnits(p).forEach((u,i) => {
+      const end = (i === 1) === right ? 'right' : 'left';
+      if (side === 'both' || side === end) attach(u.p,right ? -1 : 1,u.x,u.z,u.rot);
+    });
+  } else {
+    if (side !== 'right') attach(p,-1);
+    if (side !== 'left') attach(p,1);
+  }
+}
+
 function HD26Dressing({product, booth, update}) {
   if (!hd26Item({...product,showItems:false},booth)) return null;
   const ko=_lang==='ko';
@@ -9067,7 +9174,7 @@ function BoothSimulator() {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
       if (!tpl) return;
       let mesh = map.get(p.instanceId);
-      const fingerprint = `${booth.style}|${booth.hd26Detail}|${booth.hd26Decor}|${p.hd26Decor}|${p.hd26Variant}|${p.addOns?.length}|${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-d${p.drawers || ''}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
+      const fingerprint = `${JSON.stringify(p.meshBoard || null)}|${booth.style}|${booth.hd26Detail}|${booth.hd26Decor}|${p.hd26Decor}|${p.hd26Variant}|${p.addOns?.length}|${p.productId}-${p.caption || ''}-${p.width}-${p.depth}-${p.height}-${p.tier}-d${p.drawers || ''}-${p.frameColor}-${p.boardColor}-${p.shelfStyle || 'basic'}-${p.levelsKey || ''}-${
         Array.isArray(p.levels)
           ? p.levels.map((l) => `${l.h}${l.style}`).join('.')
           : ''
@@ -9087,6 +9194,7 @@ function BoothSimulator() {
           if(isLevelProduct(tpl))hd26NativeFinish(mesh,p,booth);
         }
         if(!BUYER_MODE && !isRoom(booth) && booth.style!=='studio' && isLevelProduct(tpl)) {
+          addMeshBoards(mesh,p,booth);
           const contact=makeContactShadow(p.width*.001,p.depth*.001,.23,1.47);
           contact.userData.sharedAsset=false;
           contact.raycast=()=>{};
@@ -9545,7 +9653,7 @@ function BoothSimulator() {
      standard cost and the ERP 기타출고 sheet are made from this list
      outside the app (see 인수인계/BOM도구).                             */
   // the shelving in the layout, one entry per identical unit (ERP list, BOM)
-  const productRows = () => {
+  const productRows = (includeMesh = false) => {
     const rows = new Map();
     products.forEach((p) => {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
@@ -9557,6 +9665,11 @@ function BoothSimulator() {
       if (p.cornerJoin) opts.push(`cornerJoin=${p.cornerJoin}`);
       if (p.shelfStyle === 'basket') opts.push('basket');
       (p.addOns || []).forEach((a) => opts.push(`addon=${a}`));
+      // Include the accessory on the display list only. No ERP code is assumed.
+      if (includeMesh && p.meshBoard) {
+        const m = meshBoardOptions(p,booth)?.active;
+        if (m) opts.push(`meshBoard=${m.size.id}:${m.color}:${m.side}:L${m.mount.level}:${m.side === 'both' ? 2 : 1}pcs`);
+      }
       const line = [
         tpl.brand === 'HOMEDANT HOUSE' ? tpl.name : `${buyerBrand(tpl)} ${buyerShortName(tpl)}`,
         tpl.id,
@@ -9581,7 +9694,7 @@ function BoothSimulator() {
   };
 
   const saveProductList = () => {
-    const rows = productRows();
+    const rows = productRows(true);
     const esc = (v) => {
       const t = String(v ?? '');
       return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
@@ -10862,6 +10975,84 @@ function BoothSimulator() {
 /* ============================================================
    PROPERTY PANEL (right side)
    ============================================================ */
+function MeshBoardEditor({ product, spec, update }) {
+  const { depth, sides, options, active } = spec;
+  const stored = product.meshBoard;
+  const color = active?.color || (stored?.color === 'black' || (!stored && product.frameColor === 'black') ? 'black' : 'white');
+  const side = sides.includes(stored?.side) ? stored.side : sides[0];
+  const change = patch => update({ meshBoard: {
+    size: active?.size.id, fromTop: active?.mount.fromTop ?? 0, color, side, ...patch,
+  } });
+  const btn = on => 'flex-1 inline-flex items-center justify-center gap-1.5 rounded border py-1.5 text-xs transition ' +
+    (on ? 'border-gray-900 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50');
+  return (
+    <Section title={tr('Side mesh board')}>
+      <div className="flex items-center justify-between text-xs text-gray-600">
+        <span>{tr('Width × height (mm)')}</span>
+        <span>{tr('Side depth')} {depth} mm</span>
+      </div>
+      {options.map(o => {
+        const on = active?.size.id === o.id;
+        const disabled = !o.mounts.length;
+        return (
+          <button key={o.id} disabled={disabled} aria-pressed={on}
+            onClick={() => change({size:o.id, fromTop:o.mounts.some(a=>a.fromTop===active?.mount.fromTop) ? active.mount.fromTop : 0})}
+            className={'flex w-full items-center gap-3 rounded-md border px-3 py-2 text-left ' +
+              (on ? 'border-gray-900 bg-gray-50 text-gray-900' : disabled ? 'border-gray-200 text-gray-400 cursor-not-allowed' : 'border-gray-300 bg-white hover:border-gray-500')}>
+            <svg aria-hidden="true" viewBox="-10 -10 520 820" className="w-7 h-10 shrink-0" fill="none" stroke="currentColor" strokeWidth="10">
+              <g transform={`translate(${(500-o.w)/2},${(800-o.h)/2})`}>
+                {Array.from({length:o.w/50+1},(_,i)=><path key={'v'+i} d={`M${i*50} 0V${o.h}`}/>)}
+                {Array.from({length:o.h/50+1},(_,i)=><path key={'h'+i} d={`M0 ${i*50}H${o.w}`}/>)}
+              </g>
+            </svg>
+            <span className="flex-1 text-xs font-medium">{o.label} mm
+              {disabled && <span className="block text-[11px] font-normal">{tr(o.w>depth?'Too wide for this side':'Not enough height')}</span>}
+            </span>
+            {on && <Check className="w-4 h-4" />}
+          </button>
+        );
+      })}
+      {!stored && <p className="text-xs text-gray-500">{tr('Choose a size to attach a panel.')}</p>}
+      {stored && !active && <p className="text-xs text-amber-800">{tr('Panel hidden. Choose a size that fits this shelf.')}</p>}
+      {active && <>
+        <Field label={tr('Panel color')}>
+          <div className="flex gap-1.5">
+            {['white','black'].map(c => (
+              <button key={c} className={btn(c===color)} aria-pressed={c===color} onClick={()=>change({color:c})}>
+                <span className="w-3 h-3 rounded-full border border-gray-400" style={{backgroundColor:c==='white'?'#fff':'#252525'}}/>
+                {tr(c==='white'?'White panel':'Black panel')}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <Field label={tr('Side as viewed from the front')}>
+          <div className="flex gap-1.5">
+            {sides.map(s => (
+              <button key={s} className={btn(side===s)} aria-pressed={side===s} onClick={()=>change({side:s})}>
+                {tr({left:'Left',right:'Right',both:'Both sides'}[s])}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <label className="block text-xs text-gray-600">{tr('Hang below')}
+          <select value={active.mount.fromTop}
+            onChange={e=>change({fromTop:Number(e.target.value)})}
+            className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900">
+            {active.size.mounts.map(a => <option key={a.fromTop} value={a.fromTop}>
+              {tr('Level {n}').replace('{n}',a.level)} · {a.top+a.drop} mm
+            </option>)}
+          </select>
+        </label>
+        <p className="text-xs text-gray-500">{tr(side==='both'?'2 panels mounted · 2 per set':'1 panel mounted · 2 per set')}</p>
+      </>}
+      {stored && <button onClick={()=>update({meshBoard:undefined})}
+        className="w-full rounded border border-gray-300 bg-white py-1.5 text-xs text-gray-700 hover:bg-gray-50">
+        {tr('Remove mesh board')}
+      </button>}
+    </Section>
+  );
+}
+
 function PropertyPanel({
   product,
   tpl,
@@ -10879,6 +11070,8 @@ function PropertyPanel({
   const tabs = [['basic', 'Basic']];
   if (isHH && HH_LEVEL_TYPES.includes(tpl.type)) tabs.push(['levels', 'Levels']);
   if (isHH && HH_ITEM_TYPES.includes(tpl.type)) tabs.push(['items', 'Display']);
+  const meshSpec = isHH && meshBoardOptions(product,boothSize.context);
+  if (meshSpec) tabs.push(['mesh', 'Mesh board']);
   const current = tabs.some(([k]) => k === tab) ? tab : 'basic';
   const iconBtn = 'p-1.5 rounded text-gray-500 hover:bg-white hover:text-gray-900';
   const xMin = (-boothSize.w * MM_TO_M) / 2;
@@ -11138,6 +11331,11 @@ function PropertyPanel({
       </Section>
       )}
 
+      {meshSpec && product.meshBoard && !meshSpec.active && (
+        <button className="mx-4 my-2 text-left text-xs text-amber-800 underline" onClick={()=>setTab('mesh')}>
+          {tr('Panel hidden. Choose a size that fits this shelf.')}
+        </button>
+      )}
       {/* add-ons */}
       {tpl.addOns.length > 0 && (
         <Section title={tr('Add-on Options')}>
@@ -11229,6 +11427,9 @@ function PropertyPanel({
 
             </details>
           </>
+        )}
+        {current === 'mesh' && meshSpec && (
+          <MeshBoardEditor product={product} spec={meshSpec} update={update} />
         )}
         {current === 'levels' && (
           <>
