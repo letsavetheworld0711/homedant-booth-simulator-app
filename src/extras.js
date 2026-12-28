@@ -16,7 +16,12 @@ const WHEELS = {
   3: [['2S56C000025', '공용/부속/일반바퀴/N', '3인치'], ['2S56C000026', '공용/부속/브레이크바퀴/N', '3인치']],
 };
 const WHEEL_BRACKET = ['2S56S0360231', '홈던트/부속/바퀴브라켓(2,3인치바퀴용)/N', ''];
-const POST_BRACKET = { white: ['5U6C1100003', '홈던트/부속/기둥연결브라켓/W', '백색'], black: ['5U6B1100003', '홈던트/부속/기둥연결브라켓/B', '검정'] };
+// connecting a level between two shelves: the corner connecting brackets,
+// left and right hands in equal numbers
+export const CONNECT_BRACKETS = {
+  white: [['3S56W005663L', '홈던트/부속/코너연결브라켓(좌)/W', '58.6*58*60.8'], ['3S56W005663R', '홈던트/부속/코너연결브라켓(우)/W', '58.6*58*60.8']],
+  black: [['3S56B005663L', '홈던트/부속/코너연결브라켓(좌)/B', '58.6*58*60.8'], ['3S56B005663R', '홈던트/부속/코너연결브라켓(우)/B', '58.6*58*60.8']],
+};
 const HH = { white: 'W120B9', black: 'B120B9' };
 
 export const newExtraId = () => Math.random().toString(36).slice(2, 9);
@@ -45,9 +50,11 @@ export function resolveExtra(e, data) {
     const notes = [];
     if (set) items.push({ no: set[0], name, spec, per: n, role: 'set' });
     else notes.push(`add level ${e.w}*${e.d}: ERP item not found`);
-    if (+e.brackets > 0) {
-      items.push(part(POST_BRACKET[color], n * +e.brackets));
-      notes.push('connecting brackets: assumed post connecting bracket');
+    const nb = n * (+e.brackets || 0);
+    if (nb > 0) {
+      const [l, r] = CONNECT_BRACKETS[color];
+      items.push(part(l, Math.ceil(nb / 2)), part(r, Math.floor(nb / 2)));
+      notes.push('connecting brackets: corner connecting brackets, half left and half right');
     }
     return { items, notes };
   }

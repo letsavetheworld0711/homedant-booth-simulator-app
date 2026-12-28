@@ -1734,7 +1734,7 @@ const KO = {
   "House Connecting Shelf": "연결 단",
   "Connecting Shelf": "연결 단",
   "Board height": "단 높이",
-  "Hangs between two shelves on connecting brackets. Width = the gap it spans.": "연결브라켓으로 두 선반 사이에 거는 단입니다. 폭 = 두 선반 사이 간격.",
+  "Hangs between two shelves on connecting brackets. Width = the gap it spans.": "코너연결브라켓(L·R)으로 양옆 선반의 받침에 거는 단이에요. 양옆 선반에 같은 높이의 단이 있어야 하고, 두 선반 사이 간격 = 폭 + 20mm예요.",
   "Corner Hanger": "코너 행거",
   "Extension side": "연장부 위치",
   "Sold as a set: main unit along the back wall, extension joined to its front with corner brackets.": "세트 상품: 본체는 뒷벽을 따라, 연장부는 본체 앞면에 코너연결브라켓으로 연결됩니다.",
@@ -5424,20 +5424,37 @@ function buildTable(group, p) {
   group.add(top);
 }
 
-// Connecting shelf: front and back beams hooked into the neighbouring
-// shelves' posts, with the board on them. The group spans the gap only;
-// the beams reach into the posts on both sides.
+// Connecting shelf: one level joined to the shelves on both sides with
+// corner connecting brackets (코너연결브라켓, L and R), as a corner
+// hanger's extension is joined to its main unit: no posts of its own; at
+// each corner a bracket hangs on the neighbour's beam at the same level
+// and carries this level's beams. So it needs a level at the same height
+// on both neighbours, and its outer size (name + 20) is the gap it fills.
 function buildBridge(group, p) {
   const mats = makeMaterials(p, { house: true });
   const S = specOf(mats.frame);
   const t = S.board || 0.009;
-  const w = p.width * MM_TO_M + 2 * (S.postT || 0),
-    d = p.depth * MM_TO_M;
+  const w = hhOuterMM(p.width) * MM_TO_M,
+    d = hhOuterMM(p.depth) * MM_TO_M;
+  const top = p.height * MM_TO_M;
   mats.frame.userData.hh.cur = { i: 0, n: 1 };
-  addBoardWithBeams(group, w, d, p.height * MM_TO_M - t / 2, mats.board, mats.frame, {
+  addBoardWithBeams(group, w, d, top - t / 2, mats.board, mats.frame, {
     thickness: t,
     hhStyle: 'basic',
   });
+  // the brackets, drawn as for a corner hanger joined on its left and right
+  const BH = 0.0605,
+    TH = 0.0016;
+  const yb = top - t;
+  [-1, 1].forEach((sx) =>
+    [-1, 1].forEach((sz) => {
+      const ex = sx * (w / 2),
+        ez = sz * (d / 2);
+      hhAdd(group, new THREE.BoxGeometry(0.032, BH, TH), mats.frame, ex - sx * 0.016, yb - BH / 2, ez - sz * (TH / 2));
+      hhAdd(group, new THREE.BoxGeometry(TH, BH, 0.04), mats.frame, ex - sx * (TH / 2), yb - BH / 2, ez - sz * 0.02);
+      hhAdd(group, new THREE.BoxGeometry(0.015, TH, 0.028), mats.frame, ex + sx * 0.0075, yb + TH / 2, ez - sz * 0.014);
+    })
+  );
 }
 
 function buildChair(group, p) {
