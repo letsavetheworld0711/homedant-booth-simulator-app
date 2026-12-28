@@ -297,6 +297,7 @@ export function computeBom(rows, data, opt = {}) {
   // box letters: products A, B, C...; the spares S
   let k = 0;
   lines.forEach((l) => (l.letter = l.row.productId === 'extras' ? 'S' : boxLetter(k++)));
+  const spareTable = [];
   if (byRule) {
     // what the booth uses, part by part, and which products use it
     const use = new Map();
@@ -317,9 +318,13 @@ export function computeBom(rows, data, opt = {}) {
       spareLine = { line: lines.length + 1, letter: 'S', row: { productId: 'extras', product: '여분 (출고만, 부스에 설치 안 함)', qty: 1, line: ['spares'] }, sets: [], notes: [], ok: true, unit: 0, amount: 0, weight: 0, parts: [] };
       lines.push(spareLine);
     }
+    // opt.spareEdits: counts set by hand for this layout, over the rule
+    const edits = opt.spareEdits || {};
     use.forEach((u, no) => {
       const info = info0(no);
-      const n = u.drawer ? u.drawer : ruleSpare(info);
+      const rule = u.drawer ? u.drawer : ruleSpare(info);
+      const n = Number.isFinite(+edits[no]) && edits[no] !== '' && edits[no] !== null && edits[no] !== undefined ? Math.max(0, Math.round(+edits[no])) : rule;
+      spareTable.push({ no, name: info[0], spec: info[1], for: u.letters, rule, qty: n, edited: n !== rule });
       if (!n) return;
       let p = spareLine.parts.find((x) => x.no === no);
       if (!p) {
@@ -350,7 +355,8 @@ export function computeBom(rows, data, opt = {}) {
       return { ...p, cost: c, amount: c === null ? null : c * p.qty };
     })
     .sort(byName);
-  return { lines, parts: partList, total, missing: [...missing] };
+  spareTable.sort(byName);
+  return { lines, parts: partList, total, missing: [...missing], spareTable };
 }
 
 // ---------------------------------------------------------------- packing

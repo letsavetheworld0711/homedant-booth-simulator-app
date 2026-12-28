@@ -128,7 +128,7 @@ function PalletView({ plan, tr }) {
   );
 }
 
-export default function ErpPanel({ rows: productRows, extras = [], setExtras, layoutName, tr, lang, onClose }) {
+export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, layoutName, tr, lang, onClose }) {
   // the layout's shelving plus the spares saved with it, as one more line
   const rows = useMemo(() => {
     const x = extrasRow(extras);
@@ -156,7 +156,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
   };
   const note = (s) => (lang === 'ko' ? koNote(s) : s);
 
-  const result = useMemo(() => (data ? computeBom(rows, data, pack) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables]);
+  const result = useMemo(() => (data ? computeBom(rows, data, { ...pack, spareEdits }) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables, spareEdits]);
   const items = useMemo(() => (result ? packingItems(result, pack.meas) : []), [result, pack.meas]);
   const plan = useMemo(() => planPallet(items, pack.plan || {}), [items, pack.plan]);
   const totals = packingTotals(items, pack.pallet);
@@ -371,7 +371,9 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
                 </>
               )}
 
-              {tab === 'extras' && <ExtrasTab data={data} extras={extras} setExtras={setExtras} tr={tr} />}
+              {tab === 'extras' && (
+                <ExtrasTab data={data} extras={extras} setExtras={setExtras} tr={tr} table={pack.spareMode === 'line' ? null : result.spareTable} spareEdits={spareEdits} setSpareEdits={setSpareEdits} />
+              )}
 
               {tab === 'check' && rows.length > 0 && (
                 <>

@@ -1603,6 +1603,11 @@ const KO = {
   "Hide this panel": "이 패널 접기",
   "Spare parts per line": "부품별 여유분",
   "Spares": "여분",
+  "Spare parts (rule, change any count)": "여분 부품 (규칙으로 채움, 숫자 바꿀 수 있어요)",
+  "Back to the rule": "규칙으로 되돌리기",
+  "Boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200. Changed counts are saved with the design.": "규칙: 합판 2, 커버·도어 1, 타공 1, 기둥·받침 2, 작은 부품 2, 서랍 1칸 분, MAX 200 없음. 바꾼 숫자는 노란색으로 보이고 디자인과 같이 저장돼요.",
+  "Used by": "어느 제품용",
+  "Rule": "규칙",
   "Booth-wide by rule, in SPARE boxes": "부스 전체 규칙 (SPARE 박스 따로)",
   "Per product line": "제품마다 (예전 방식)",
   " use": "용",
@@ -10458,6 +10463,8 @@ function BoothSimulator() {
             rows={erpOpen}
             extras={booth.extras || []}
             setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
+            spareEdits={booth.spareEdits || {}}
+            setSpareEdits={(spareEdits) => setBooth((b) => ({ ...b, spareEdits }))}
             layoutName={layoutName}
             tr={tr}
             lang={lang}
