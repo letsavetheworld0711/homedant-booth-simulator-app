@@ -224,12 +224,32 @@ export const rowLabel = (r) => (r.productId === 'extras' ? r.product : `${r.prod
 const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
 const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
 
+// Spares for the whole booth, one pool per part (not per product), packed
+// apart in the SPARE boxes. Rule set by Dennis for NHS 2027 (2026-12-28):
+//   boards 2 per size; cabinet covers and door panels 1; perforated beams
+//   1; posts and beams 2 per length; small parts 2 per kind; the drawer
+//   unit: one more drawer (its parts for one drawer); nothing for MAX 200,
+//   the hammer, casters (take a caster set as a spare product instead).
+const SPARE_RULE_NOTE = 'spares: boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200';
+function ruleSpare(info) {
+  const [name, , , , kg] = info;
+  if (noSpare(name) || /바퀴/.test(name)) return 0;
+  if (/커버|도어/.test(name) && /합판/.test(name)) return 1;
+  if (/합판/.test(name)) return 2;
+  if (/타공/.test(name)) return 1;
+  if (/기둥|받침/.test(name)) return 2;
+  if (/봉|레일|핸들바|서랍장\(/.test(name)) return 0;
+  return (kg || 0) < 0.1 ? 2 : 0;
+}
+
 // rows -> lines with sets, cost, weight and parts, plus the parts to issue.
-// opt.excludeConsumables leaves packing consumables out of parts and cost,
-// opt.spares adds that many spare pieces to every part line.
+// opt.excludeConsumables leaves packing consumables out of parts and cost.
+// opt.spareMode 'rule' (default): booth-wide spares by the rule above, in a
+// separate SPARE line; 'line': opt.spares extra pieces on every part line.
 export function computeBom(rows, data, opt = {}) {
   const excl = opt.excludeConsumables !== false;
-  const spares = Math.max(0, Math.round(opt.spares || 0));
+  const byRule = opt.spareMode !== 'line';
+  const spares = byRule ? 0 : Math.max(0, Math.round(opt.spares || 0));
   const lines = [];
   const parts = new Map();
   const missing = new Set();
@@ -272,15 +292,58 @@ export function computeBom(rows, data, opt = {}) {
         return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
       })
       .sort(byName);
-    lineParts.forEach((p) => {
+    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, parts: lineParts });
+  });
+  // box letters: products A, B, C...; the spares S
+  let k = 0;
+  lines.forEach((l) => (l.letter = l.row.productId === 'extras' ? 'S' : boxLetter(k++)));
+  if (byRule) {
+    // what the booth uses, part by part, and which products use it
+    const use = new Map();
+    lines.forEach((l) => {
+      if (l.row.productId === 'extras' || /^lr_/.test(l.row.productId)) return;
+      const drawers = +(parseOpts(l.row.options).drawers || 3);
+      l.parts.forEach((p) => {
+        const u = use.get(p.no) || { need: 0, letters: [], drawer: 0 };
+        u.need += p.need;
+        // a drawer unit's part: what one drawer takes
+        if (p.fragile) u.drawer = Math.max(u.drawer, Math.ceil(p.need / Math.max(1, l.row.qty) / drawers - 1e-9));
+        if (!u.letters.includes(l.letter)) u.letters.push(l.letter);
+        use.set(p.no, u);
+      });
+    });
+    let spareLine = lines.find((l) => l.row.productId === 'extras');
+    if (!spareLine) {
+      spareLine = { line: lines.length + 1, letter: 'S', row: { productId: 'extras', product: '여분 (출고만, 부스에 설치 안 함)', qty: 1, line: ['spares'] }, sets: [], notes: [], ok: true, unit: 0, amount: 0, weight: 0, parts: [] };
+      lines.push(spareLine);
+    }
+    use.forEach((u, no) => {
+      const info = info0(no);
+      const n = u.drawer ? u.drawer : ruleSpare(info);
+      if (!n) return;
+      let p = spareLine.parts.find((x) => x.no === no);
+      if (!p) {
+        p = { no, name: info[0], spec: info[1], unit: info[2], need: 0, spare: 0, qty: 0, weight: info[4] || 0, fragile: false };
+        spareLine.parts.push(p);
+      }
+      p.spare += n;
+      p.qty += n;
+      p.for = u.letters;
+      spareLine.weight += (info[4] || 0) * n;
+    });
+    spareLine.parts.sort(byName);
+    if (!spareLine.parts.length) lines.splice(lines.indexOf(spareLine), 1);
+    else spareLine.notes = [...spareLine.notes, SPARE_RULE_NOTE];
+  }
+  lines.forEach((l) =>
+    l.parts.forEach((p) => {
       const t = parts.get(p.no) || { no: p.no, name: p.name, spec: p.spec, unit: p.unit, need: 0, spare: 0, qty: 0 };
       t.need += p.need;
       t.spare += p.spare;
       t.qty += p.qty;
       parts.set(p.no, t);
-    });
-    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, parts: lineParts });
-  });
+    })
+  );
   const partList = [...parts.values()]
     .map((p) => {
       const c = unitCost(data, p.no);
@@ -321,14 +384,15 @@ export function packingItems(result, meas = {}) {
   const items = [];
   result.lines.forEach((l, i) => {
     if (!l.parts.length) return;
-    const L = boxLetter(i);
+    const L = l.letter || boxLetter(i);
     const r = l.row;
     const label = rowLabel(r);
     const add = (kind, est, title, contents) => {
       const id = `${L}-${items.filter((x) => x.letter === L).length + 1}`;
       const m = meas[id] || {};
       const pick = (k) => (+m[k] > 0 ? +m[k] : est[k]);
-      items.push({ id, letter: L, line: l, kind, title, label, contents, est, l: pick('l'), w: pick('w'), h: pick('h'), kg: pick('kg'), measured: +m.kg > 0, fragile: kind === 'drawer' });
+      const spare = r.productId === 'extras';
+      items.push({ id, letter: L, line: l, kind, title: spare ? `SPARE ${title}` : title, label, contents, est, l: pick('l'), w: pick('w'), h: pick('h'), kg: pick('kg'), measured: +m.kg > 0, fragile: kind === 'drawer', spare });
     };
     const steel = l.parts.filter((p) => !p.fragile && !isBoard(p));
     const boards = l.parts.filter((p) => !p.fragile && isBoard(p));
@@ -343,8 +407,33 @@ export function packingItems(result, meas = {}) {
         add('steel', { l: Math.round(len), w: 25, h: Math.round(Math.min(30, Math.max(8, 6 + kg * 0.6))), kg: r1(kg) }, '프레임·부품', steel.map((p) => p.no));
       }
     }
-    // boards by size
-    boards.forEach((p) => {
+    // spare boards: all sizes together, largest at the bottom, in bundles
+    // of up to 25 kg (a handful of each size, not a bundle per size)
+    if (r.productId === 'extras' && boards.length) {
+      const pieces = boards
+        .flatMap((p) => Array.from({ length: p.qty }, () => ({ p, d: boardDims(p) })))
+        .sort((a, b) => b.d.l * b.d.w - a.d.l * a.d.w);
+      let cur = [];
+      const flush = () => {
+        if (!cur.length) return;
+        const kg = cur.reduce((t, x) => t + (x.d.l / 1000) * (x.d.w / 1000) * (BOARD_KG_M2[x.d.t] || 5.3), 0);
+        const l = Math.max(...cur.map((x) => Math.max(x.d.l, x.d.w))), w = Math.max(...cur.map((x) => Math.min(x.d.l, x.d.w)));
+        const h = cur.reduce((t, x) => t + x.d.t, 0);
+        add('boards', { l: Math.round(l / 10 + 3), w: Math.round(w / 10 + 3), h: Math.round(h / 10 + 3), kg: r1(kg) }, `합판 여분 ${cur.length}장`, [...new Set(cur.map((x) => x.p.no))]);
+        cur = [];
+      };
+      let kg = 0;
+      pieces.forEach((x) => {
+        const e = (x.d.l / 1000) * (x.d.w / 1000) * (BOARD_KG_M2[x.d.t] || 5.3);
+        if (cur.length && kg + e > BOARD_BUNDLE_KG) {
+          flush();
+          kg = 0;
+        }
+        cur.push(x);
+        kg += e;
+      });
+      flush();
+    } else boards.forEach((p) => {
       const d = boardDims(p);
       const each = (d.l / 1000) * (d.w / 1000) * (BOARD_KG_M2[d.t] || 5.3);
       const per = Math.max(1, Math.floor(BOARD_BUNDLE_KG / each));
@@ -372,9 +461,13 @@ export function packingTotals(items, pallet = {}) {
 // Pallet plan: heavy and flat at the bottom, drawer boxes last on top, each
 // layer laid out in rows and mirrored so the centre of mass stays central.
 export function planPallet(items, opt = {}) {
+  // on top, nothing over them: the drawer boxes (fragile) and the SPARE
+  // boxes (opened only when something is missing or broken, so never
+  // buried). In the top layer the spares go to the front.
+  const top = (b) => !!(b.fragile || b.spare);
   const rest = items
-    .map((b) => ({ ...b, L: Math.max(b.l, b.w), W: Math.min(b.l, b.w) }))
-    .sort((a, b) => a.fragile - b.fragile || b.kg - a.kg || b.L * b.W - a.L * a.W);
+    .map((b) => ({ ...b, L: Math.max(b.l, b.w), W: Math.min(b.l, b.w), top: top(b) }))
+    .sort((a, b) => a.top - b.top || (a.top && b.top ? !!b.spare - !!a.spare : 0) || b.kg - a.kg || b.L * b.W - a.L * a.W);
   // pallet size: as set, or (blank) long enough for the longest box
   const longest = Math.max(0, ...rest.map((b) => b.L));
   const PL = +opt.l || Math.max(150, Math.ceil(longest / 10) * 10);
@@ -385,8 +478,8 @@ export function planPallet(items, opt = {}) {
   const warnings = [];
   let pool = rest;
   while (pool.length) {
-    const fragileOnly = pool.every((b) => b.fragile);
-    const cand = pool.filter((b) => b.fragile === fragileOnly);
+    const fragileOnly = pool.every((b) => b.top);
+    const cand = pool.filter((b) => b.top === fragileOnly);
     const placed = [];
     let x = 0, y = 0, rowD = 0;
     for (const b of cand) {
@@ -419,7 +512,14 @@ export function planPallet(items, opt = {}) {
   let mx = 0, my = 0, mkg = 0;
   layers.forEach((ly) => {
     let best = null;
-    for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    // a top layer is filled spares first from the back: turn it so the
+    // spares face the front
+    // a drawer layer over spares sits at the back, off the spares' front
+    const li = layers.indexOf(ly);
+    const overSpares = ly.fragile && !ly.items.some((p) => p.spare) && li > 0 && layers[li - 1].items.some((p) => p.spare);
+    if (overSpares) ly.items.forEach((p) => (p.y -= Math.min(...ly.items.map((q) => q.y))));
+    const turns = ly.fragile && ly.items.some((p) => p.spare) ? [[0, 1], [1, 1]] : overSpares ? [[0, 0], [1, 0]] : [[0, 0], [1, 0], [0, 1], [1, 1]];
+    for (const [fx, fy] of turns) {
       let sx = mx, sy = my;
       ly.items.forEach((p) => {
         const cx = fx ? PL - (p.x + p.dx / 2) : p.x + p.dx / 2;
@@ -458,6 +558,10 @@ export function planPallet(items, opt = {}) {
     if (i > 0 && !ly.fragile && ly.kg > layers[i - 1].kg * 1.25 && ly.kg - layers[i - 1].kg > 8) warnings.push(`${i + 1}층이 아래층보다 무거워요 (${Math.round(ly.kg)}kg > ${Math.round(layers[i - 1].kg)}kg).`);
   });
   if (Math.abs(cog.x) > PL * 0.05 || Math.abs(cog.y) > PW * 0.05) warnings.push(`무게중심이 가운데서 ${cog.x}cm, ${cog.y}cm 벗어나요.`);
+  layers.forEach((ly, i) => {
+    if (i > 0 && ly.fragile && !ly.items.some((p) => p.spare) && layers[i - 1].items.some((p) => p.spare))
+      warnings.push(`${ly.items.map((p) => p.id).join(', ')} (서랍)이 SPARE 박스 위 뒤쪽에 올라가요. 여분을 꺼낼 땐 이 박스만 내리면 돼요.`);
+  });
   return { PL, PW, maxH, base, layers, kg: Math.round(kg * 10) / 10, height, cog, warnings, missing: pool.map((b) => b.id) };
 }
 
@@ -477,6 +581,7 @@ export function koNote(s) {
     .replace(/^assumed: levels with a bar use the hanger add-a-level pack$/, '가정: 봉이 걸리는 단은 행거 단추가, 나머지는 선반 단추가')
     .replace(/^connecting brackets: ERP item not checked$/, '연결브라켓: ERP 품목 확인 안 됨')
     .replace(/^connecting brackets: corner connecting brackets, half left and half right$/, '연결브라켓: 코너연결브라켓 좌·우 반씩')
+    .replace(/^spares: .*$/, '여분 규칙: 합판 2, 커버·도어 1, 타공 1, 기둥·받침 2, 작은 부품 2, 서랍 1칸 분, MAX 200 제외')
     .replace(/^export item H1H611 \(no online item\)$/, '수출 품번 H1H611 기준 (온라인 품번 없음)')
     .replace(/^open-base sets come as 2\.5 levels only$/, '하단오픈 세트는 2.5단 한 가지')
     .replace(/^add-ons are not in the item$/, '애드온은 품번에 없음')
@@ -655,7 +760,7 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
     const own = boxes.filter((b) => b.line === l);
     const r = l.row;
     a.addRow([]);
-    const t = a.addRow([`${boxLetter(i)}  ${rowLabel(r)}  × ${r.qty}   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
+    const t = a.addRow([`${l.letter}  ${rowLabel(r)}  × ${r.qty}   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
     t.font = { bold: true };
     a.mergeCells(t.number, 1, t.number, 9);
     t.getCell(1).fill = grey;
@@ -664,7 +769,7 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
     cells(a, h.number, 1, 9, { border });
     l.parts.forEach((p) => {
       const inBox = own.filter((b) => b.contents.includes(p.no)).map((b) => b.id.split('-')[1]);
-      const row = a.addRow([`${boxLetter(i)}-${inBox.join(',')}`, p.no, p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
+      const row = a.addRow([`${l.letter}-${inBox.join(',')}`, p.no, p.for ? `${p.name}  (${p.for.join(',')}용)` : p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
       cells(a, row.number, 1, 9, { border });
       row.getCell(7).font = { bold: true };
       [5, 6, 7, 8, 9].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center' }));

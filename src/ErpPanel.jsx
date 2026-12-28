@@ -10,7 +10,7 @@ import {
   packingTotals,
   planPallet,
   placeWords,
-  boxLetter,
+
   lineKey,
   download,
   koNote,
@@ -156,7 +156,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
   };
   const note = (s) => (lang === 'ko' ? koNote(s) : s);
 
-  const result = useMemo(() => (data ? computeBom(rows, data, pack) : null), [data, rows, pack.spares, pack.excludeConsumables]);
+  const result = useMemo(() => (data ? computeBom(rows, data, pack) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables]);
   const items = useMemo(() => (result ? packingItems(result, pack.meas) : []), [result, pack.meas]);
   const plan = useMemo(() => planPallet(items, pack.plan || {}), [items, pack.plan]);
   const totals = packingTotals(items, pack.pallet);
@@ -235,9 +235,18 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
   const options = (
     <div className="flex flex-wrap items-center gap-4 text-xs">
       <label className="flex items-center gap-1.5">
-        {tr('Spare parts per line')}
-        {num(pack.spares, (v) => setPack({ ...pack, spares: v === '' ? 0 : v }), 'w-12')}
+        {tr('Spares')}
+        <select className="border rounded px-1 py-0.5 text-xs bg-white" value={pack.spareMode === 'line' ? 'line' : 'rule'} onChange={(e) => setPack({ ...pack, spareMode: e.target.value })}>
+          <option value="rule">{tr('Booth-wide by rule, in SPARE boxes')}</option>
+          <option value="line">{tr('Per product line')}</option>
+        </select>
       </label>
+      {pack.spareMode === 'line' && (
+        <label className="flex items-center gap-1.5">
+          {tr('Spare parts per line')}
+          {num(pack.spares, (v) => setPack({ ...pack, spares: v === '' ? 0 : v }), 'w-12')}
+        </label>
+      )}
       <label className="flex items-center gap-1.5">
         <input type="checkbox" checked={pack.excludeConsumables} onChange={(e) => setPack({ ...pack, excludeConsumables: e.target.checked })} />
         {tr('Leave out packing consumables (foam, pads, tags)')}
@@ -246,7 +255,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
   );
 
   // checklist progress
-  const tickRows = result ? result.lines.flatMap((l, i) => l.parts.map((p) => `${boxLetter(i)}|${p.no}`)) : [];
+  const tickRows = result ? result.lines.flatMap((l) => l.parts.map((p) => `${l.letter}|${p.no}`)) : [];
   const packed = tickRows.filter((k) => ticks[`${k}|p`]).length;
   const checked = tickRows.filter((k) => ticks[`${k}|c`]).length;
 
@@ -383,7 +392,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
                   {options}
                   {result.lines.map((l, i) => {
                     if (!l.parts.length) return null;
-                    const L = boxLetter(i);
+                    const L = l.letter;
                     const own = items.filter((b) => b.letter === L);
                     return (
                       <div key={lineKey(l.row)} className="border rounded">
@@ -414,7 +423,10 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, la
                                 <tr key={p.no} className={`border-t ${done ? 'bg-green-50 text-gray-500' : ''}`}>
                                   <td className="px-3 py-1 whitespace-nowrap">{inBox.join(', ')}</td>
                                   <td className="pr-2 font-mono text-[11px]">{p.no}</td>
-                                  <td className="pr-2">{p.name}</td>
+                                  <td className="pr-2">
+                                    {p.name}
+                                    {p.for && <span className="text-gray-500"> · {p.for.join(', ')}{tr(' use')}</span>}
+                                  </td>
                                   <td className="pr-2">{p.spec}</td>
                                   <td className="pr-2 text-right">{p.need}</td>
                                   <td className="pr-2 text-right">{p.spare || ''}</td>
