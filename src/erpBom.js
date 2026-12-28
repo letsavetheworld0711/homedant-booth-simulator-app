@@ -1,3 +1,4 @@
+import { resolveExtra } from './extras.js';
 // ERP BOM, standard cost and issue/shipping paperwork for the in-house team.
 //
 // The cost data never sits in this public code: public/data/hd.bin holds it
@@ -76,8 +77,9 @@ export function matchRow(row, data) {
   const pid = row.productId;
   // spares taken along (saved with the layout): ERP sets and single parts
   if (pid === 'extras') {
-    const items = (row.extras || []).filter((e) => e.no && +e.qty > 0).map((e) => ({ no: e.no, name: e.name, spec: e.spec, per: +e.qty, role: e.type === 'part' ? 'part' : 'set' }));
-    const notes = [...new Set((row.extras || []).map((e) => e.note).filter(Boolean))];
+    const all = (row.extras || []).map((e) => resolveExtra(e, data));
+    const items = all.flatMap((r) => r.items);
+    const notes = [...new Set(all.flatMap((r) => r.notes))];
     return { items, notes, ok: items.length > 0 };
   }
   const W = +row.width, D = +row.depth, H = +row.height, n = +row.levels;
@@ -229,8 +231,13 @@ export function computeBom(rows, data, opt = {}) {
   const parts = new Map();
   const missing = new Set();
   let total = 0;
+  // a single part picked as a spare may be outside the app's part list:
+  // use the name and spec saved with it
+  const info0 = (no) => data.parts[no] || named.get(no) || partInfo(data, no);
+  const named = new Map();
   rows.forEach((row, i) => {
     const m = matchRow(row, data);
+    m.items.forEach((it) => it.role === 'part' && !data.parts[it.no] && it.name && named.set(it.no, [it.name, it.spec || '', 'EA', null, 0]));
     let unit = 0;
     let weight = 0;
     const own = new Map(); // this line's parts for one unit
@@ -238,7 +245,7 @@ export function computeBom(rows, data, opt = {}) {
     const sets = m.items.map((it) => {
       let cost = 0;
       (bomOf(data, it) || []).forEach(([sub, q]) => {
-        const info = partInfo(data, sub);
+        const info = info0(sub);
         if (excl && isConsumable(info[0]) && it.role !== 'part') return;
         const c = unitCost(data, sub);
         if (c === null) missing.add(sub);
@@ -254,7 +261,7 @@ export function computeBom(rows, data, opt = {}) {
     total += unit * row.qty;
     const lineParts = [...own.entries()]
       .map(([no, q]) => {
-        const info = partInfo(data, no);
+        const info = info0(no);
         const n = Math.ceil(q * row.qty - 1e-9);
         // the spares line is all spare; other lines get the per-line spares
         const need = row.productId === 'extras' ? 0 : n;
@@ -466,6 +473,7 @@ export function koNote(s) {
     .replace(/: ERP item not found/, ': ERP 품번 없음')
     .replace(/^assumed: levels with a bar use the hanger add-a-level pack$/, '가정: 봉이 걸리는 단은 행거 단추가, 나머지는 선반 단추가')
     .replace(/^connecting brackets: ERP item not checked$/, '연결브라켓: ERP 품목 확인 안 됨')
+    .replace(/^connecting brackets: assumed post connecting bracket$/, '연결브라켓: 기둥연결브라켓으로 가정 (확인 필요)')
     .replace(/^export item H1H611 \(no online item\)$/, '수출 품번 H1H611 기준 (온라인 품번 없음)')
     .replace(/^open-base sets come as 2\.5 levels only$/, '하단오픈 세트는 2.5단 한 가지')
     .replace(/^add-ons are not in the item$/, '애드온은 품번에 없음')
