@@ -27,12 +27,27 @@ const HH = { white: 'W120B9', black: 'B120B9' };
 export const newExtraId = () => Math.random().toString(36).slice(2, 9);
 
 export function extraLabel(e) {
-  if (e.kind === 'add_level') {
-    const b = +e.brackets > 0 ? `, 연결브라켓 ${e.brackets}` : '';
-    return `단추가 ${e.w}×${e.d} ${e.color === 'black' ? '블랙' : '화이트'} (받침 4${b})`;
-  }
-  if (e.kind === 'casters') return `바퀴 ${e.size === 3 ? 3 : 2}인치 세트 (바퀴 4 + 브라켓 4)`;
+  if (e.kind === 'add_level') return `${e.w}*${e.d} 단추가${e.color === 'black' ? ' (블랙)' : ''}`;
+  if (e.kind === 'casters') return `${e.size === 3 ? 3 : 2}인치 바퀴 세트`;
   return e.group && e.group !== '기타' ? e.group : `${e.name} ${e.spec || ''}`.trim();
+}
+
+// a short parts list for one set, shown when the line is opened
+export function extraParts(e) {
+  if (e.kind === 'add_level') {
+    const nb = +e.brackets || 0;
+    return [
+      [`합판 ${e.w}*${e.d}`, 1],
+      [`받침 ${e.w}`, 2],
+      [`받침 ${e.d}`, 2],
+      ...(nb ? [['코너연결브라켓 L', Math.ceil(nb / 2)], ['코너연결브라켓 R', Math.floor(nb / 2)]] : []),
+    ];
+  }
+  if (e.kind === 'casters') {
+    const z = e.size === 3 ? 3 : 2;
+    return [[`일반바퀴 ${z}인치`, 2], [`브레이크바퀴 ${z}인치`, 2], ['바퀴브라켓', 4]];
+  }
+  return e.no ? [[`${e.name} ${e.spec || ''}`.trim(), 1]] : [];
 }
 
 const part = ([no, name, spec], per, note) => ({ no, name, spec, per, role: 'part', note });

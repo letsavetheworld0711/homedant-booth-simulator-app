@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { EXTRA_WIDTHS, EXTRA_DEPTHS, extraLabel, newExtraId } from './extras.js';
+import { EXTRA_WIDTHS, EXTRA_DEPTHS, extraLabel, extraParts, newExtraId } from './extras.js';
 
 // List of spares saved with the layout, with a small form to add an
 // add-a-level set or a caster set. Works without the ERP data.
 export default function ExtrasEditor({ extras = [], setExtras, tr, compact = false }) {
   const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState({}); // lines opened to their parts
   const [kind, setKind] = useState('add_level');
   const [lv, setLv] = useState({ w: 900, d: 400, color: 'white', brackets: 4 });
   const [size, setSize] = useState(2);
@@ -18,19 +19,34 @@ export default function ExtrasEditor({ extras = [], setExtras, tr, compact = fal
   return (
     <div className="text-xs">
       {extras.map((e) => (
-        <div key={e.id} className="flex items-center gap-2 px-2.5 py-1.5 mb-1 rounded bg-white border border-dashed border-gray-300">
-          <span className="flex-1 text-gray-800">{extraLabel(e)}</span>
-          <input
-            type="number"
-            min="0"
-            className="w-12 border border-gray-300 rounded px-1 py-0.5 text-right"
-            value={e.qty}
-            title={tr('Sets')}
-            onChange={(ev) => save(extras.map((x) => (x.id === e.id ? { ...x, qty: ev.target.value === '' ? '' : +ev.target.value } : x)))}
-          />
-          <button className="text-gray-400 hover:text-red-600" title={tr('Remove')} onClick={() => save(extras.filter((x) => x.id !== e.id))}>
-            ✕
-          </button>
+        <div key={e.id} className="mb-1 rounded bg-white border border-dashed border-gray-300">
+          <div className="flex items-center gap-2 px-2.5 py-1.5">
+            <button className="flex-1 flex items-center gap-1.5 text-left text-gray-800" onClick={() => setShown({ ...shown, [e.id]: !shown[e.id] })}>
+              <span className="text-gray-400 w-3">{shown[e.id] ? '▾' : '▸'}</span>
+              {extraLabel(e)}
+            </button>
+            <input
+              type="number"
+              min="0"
+              className="w-12 border border-gray-300 rounded px-1 py-0.5 text-right"
+              value={e.qty}
+              title={tr('Sets')}
+              onChange={(ev) => save(extras.map((x) => (x.id === e.id ? { ...x, qty: ev.target.value === '' ? '' : +ev.target.value } : x)))}
+            />
+            <button className="text-gray-400 hover:text-red-600" title={tr('Remove')} onClick={() => save(extras.filter((x) => x.id !== e.id))}>
+              ✕
+            </button>
+          </div>
+          {shown[e.id] && (
+            <div className="px-2.5 pb-1.5 pl-7 text-[11px] text-gray-500">
+              {extraParts(e).map(([name, n]) => (
+                <div key={name} className="flex justify-between">
+                  <span>{name}</span>
+                  <span className="tabular-nums">{n * (+e.qty || 0)}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ))}
       {!open && (
