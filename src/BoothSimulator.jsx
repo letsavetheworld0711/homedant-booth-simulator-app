@@ -1603,6 +1603,9 @@ const KO = {
   "Hide this panel": "이 패널 접기",
   "Spare parts per line": "부품별 여유분",
   "Spares": "여분",
+  "Spare parts per part (rule + edit)": "부품별 여분 보기·수정",
+  " changed": "개 바꿈",
+  "Opens with the team password": "팀 비밀번호로 열려요 (한 번만)",
   "Spare parts (rule, change any count)": "여분 부품 (규칙으로 채움, 숫자 바꿀 수 있어요)",
   "Back to the rule": "규칙으로 되돌리기",
   "Boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200. Changed counts are saved with the design.": "규칙: 합판 2, 커버·도어 1, 타공 1, 기둥·받침 2, 작은 부품 2, 서랍 1칸 분, MAX 200 없음. 바꾼 숫자는 노란색으로 보이고 디자인과 같이 저장돼요.",
@@ -8741,6 +8744,7 @@ function BoothSimulator() {
   const [layoutName, setLayoutName] = useState('layout1');
   const [openMenu, setOpenMenu] = useState(null); // header menus and booth settings
   const [erpOpen, setErpOpen] = useState(null); // BOM and cost panel: the rows it shows
+  const [erpTab, setErpTab] = useState('cost'); // the tab it opens on
   // side panels can fold away for a bigger 3D view (kept in this browser)
   const [panels, setPanels] = useState(() => {
     try {
@@ -10463,6 +10467,7 @@ function BoothSimulator() {
             rows={erpOpen}
             extras={booth.extras || []}
             setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
+            initialTab={erpTab}
             spareEdits={booth.spareEdits || {}}
             setSpareEdits={(spareEdits) => setBooth((b) => ({ ...b, spareEdits }))}
             layoutName={layoutName}
@@ -10614,6 +10619,7 @@ function BoothSimulator() {
               <MenuItem
                 onClick={() => {
                   setOpenMenu(null);
+                  setErpTab('cost');
                   setErpOpen(productRows());
                 }}
               >
@@ -11039,6 +11045,11 @@ function BoothSimulator() {
               warnings={warnings}
               extras={booth.extras || []}
               setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
+              editedSpares={Object.keys(booth.spareEdits || {}).length}
+              onSpareParts={() => {
+                setErpTab('extras');
+                setErpOpen(productRows());
+              }}
               onSelect={(id) => !lockedRef.current && setSelectedId(id)}
             />
           ) : (
@@ -11793,7 +11804,7 @@ function BuyerPanel({ base, tpl, setBase, compare, setCompare }) {
 
 /* Right panel when nothing is selected: what is in the booth, and any
    placement reminders. Click a line to select that product.           */
-function BoothOverview({ products, warnings, extras = [], setExtras, onSelect }) {
+function BoothOverview({ products, warnings, extras = [], setExtras, editedSpares = 0, onSpareParts, onSelect }) {
   const nWarn = Object.keys(warnings).length;
   return (
     <div className="flex-1 overflow-y-auto p-4">
@@ -11821,6 +11832,14 @@ function BoothOverview({ products, warnings, extras = [], setExtras, onSelect })
         <div className="text-sm font-semibold text-gray-900 mb-1">{tr('Spare products')}</div>
         <div className="text-xs text-gray-500 mb-2">{tr('Shipped with the booth but not set up. Saved with the design and listed as spare on the issue request.')}</div>
         <ExtrasEditor extras={extras} setExtras={setExtras} tr={tr} compact />
+        <button
+          onClick={onSpareParts}
+          className="w-full mt-2 text-left text-xs px-2.5 py-2 rounded bg-white border border-gray-200 hover:border-gray-400 text-gray-700"
+        >
+          {tr('Spare parts per part (rule + edit)')}
+          {editedSpares > 0 && <span className="ml-1 text-amber-700">· {editedSpares}{tr(' changed')}</span>}
+          <span className="block text-[11px] text-gray-400">{tr('Opens with the team password')}</span>
+        </button>
       </div>
       {nWarn > 0 && (
         <div className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-2">

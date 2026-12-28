@@ -128,7 +128,7 @@ function PalletView({ plan, tr }) {
   );
 }
 
-export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, layoutName, tr, lang, onClose }) {
+export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, layoutName, initialTab, tr, lang, onClose }) {
   // the layout's shelving plus the spares saved with it, as one more line
   const rows = useMemo(() => {
     const x = extrasRow(extras);
@@ -138,7 +138,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
-  const [tab, setTab] = useState('cost');
+  const [tab, setTab] = useState(initialTab || 'cost');
   const [issue, setIssue] = useState({ issueType: 'A/S', center: '해외영업3파트', note: '' });
   const [cipl, setCipl] = useState(null);
   const [pack, setPackState] = useState(() => ({
