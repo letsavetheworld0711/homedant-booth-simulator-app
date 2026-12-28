@@ -1008,6 +1008,11 @@ function footHalf(p, outer) {
     w = o.width;
     d = o.depth;
   }
+  // a connecting shelf fills the gap between its neighbours' outer faces
+  // (its own outer size, name + 20). Its neighbours stand at their name
+  // size in a booth, each about 10 mm short of its outer face per side,
+  // so there it takes name + 40 to snap flush without running into them.
+  if (p.productId === 'hh_bridge' && !outer) w = p.width + 40;
   const turned = Math.round((p.rotation || 0) / 90) % 2 !== 0;
   return { hw: ((turned ? d : w) * MM_TO_M) / 2, hd: ((turned ? w : d) * MM_TO_M) / 2 };
 }
@@ -1603,6 +1608,7 @@ const KO = {
   "Hide this panel": "이 패널 접기",
   "Spare parts per line": "부품별 여유분",
   "Spares": "여분",
+  "top: spares and drawers": "맨 위: 여분·서랍",
   "Spare parts per part (rule + edit)": "부품별 여분 보기·수정",
   " changed": "개 바꿈",
   "Opens with the team password": "팀 비밀번호로 열려요 (한 번만)",
@@ -9789,7 +9795,9 @@ function BoothSimulator() {
     });
     return [...rows.values()].map(({ line, qty }) => {
       const [product, productId, brand, width, depth, height, levels, frame, board, options] = line;
-      return { line, product, productId, brand, width, depth, height, levels, frame, board, options, qty };
+      // the team's panel and paperwork are in Korean: the Korean product name
+      const tplName = (PRODUCT_LIBRARY.find((t) => t.id === productId) || {}).name || product;
+      return { line, product, label: KO[tplName] || product, productId, brand, width, depth, height, levels, frame, board, options, qty };
     });
   };
 

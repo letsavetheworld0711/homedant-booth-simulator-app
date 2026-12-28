@@ -14,6 +14,8 @@ import {
   lineKey,
   download,
   koNote,
+  rowName,
+  FRAME_KO,
 } from './erpBom.js';
 import ExtrasTab, { extrasRow } from './ErpExtras.jsx';
 
@@ -39,6 +41,14 @@ function savePack(name, v) {
   }
 }
 
+// a short Korean name for an ERP item: no channel at the front, no colour
+// code at the end (온라인/H하우스/선반/단추가/W120B9 -> H하우스 선반 단추가)
+const shortErp = (name) => {
+  const seg = String(name || '').split(/\/(?![^(]*\))/); // not at a slash inside brackets
+  if (seg.length > 2) seg.shift();
+  if (seg.length > 1 && /^([A-Z]\d{0,3}[A-Z]?\d*|\(.*\)|[A-Z]{1,2}\d{3}[A-Z]\d)$/.test(seg[seg.length - 1])) seg.pop();
+  return seg.join(' ');
+};
 const won = (v) => (v === null || v === undefined ? '-' : Math.round(v).toLocaleString('ko-KR'));
 const safe = (s) => (s || 'homedant_booth').replace(/[^a-zA-Z0-9가-힣_-]/g, '_');
 const hue = (letter) => ((letter.charCodeAt(0) - 65) * 47) % 360;
@@ -60,7 +70,7 @@ function PalletView({ plan, tr }) {
   return (
     <div className="flex flex-col gap-3">
       <div>
-        <div className="text-[11px] text-gray-500 mb-1">
+        <div className="text-xs text-gray-500 mb-1">
           {tr('Side view (front)')} · {plan.height} cm
         </div>
         <svg width={W + 40} height={sideH + 24} className="bg-white border rounded">
@@ -93,12 +103,12 @@ function PalletView({ plan, tr }) {
       <div className="flex flex-wrap gap-3">
         {plan.layers.map((ly, li) => (
           <div key={li}>
-            <div className="text-[11px] text-gray-500 mb-1">
+            <div className="text-xs text-gray-500 mb-1">
               {li + 1}
-              {tr('F')} · {Math.round(ly.kg)} kg · {Math.round(ly.h)} cm{ly.fragile ? ` · ${tr('drawers on top')}` : ''}
+              {tr('F')} · {Math.round(ly.kg)} kg · {Math.round(ly.h)} cm{ly.fragile ? ` · ${ly.items.some((p) => p.spare) ? tr('top: spares and drawers') : tr('drawers on top')}` : ''}
             </div>
-            <svg width={plan.PL * s * 0.6 + 2} height={plan.PW * s * 0.6 + 14} className="bg-white border rounded">
-              <g transform="translate(1 1) scale(0.6)">
+            <svg width={plan.PL * s * 0.75 + 2} height={plan.PW * s * 0.75 + 14} className="bg-white border rounded">
+              <g transform="translate(1 1) scale(0.75)">
                 <rect x={0} y={0} width={plan.PL * s} height={plan.PW * s} fill="#f3efe7" stroke="#8b6a3e" />
                 {ly.items.map((p) => (
                   <g key={p.id}>
@@ -108,16 +118,17 @@ function PalletView({ plan, tr }) {
                       width={p.dx * s}
                       height={p.dy * s}
                       fill={fillOf(p)}
-                      stroke={p.fragile ? '#dc2626' : '#555'}
+                      stroke={p.fragile ? '#dc2626' : p.spare ? '#b45309' : '#555'}
+                      strokeWidth={p.spare ? 2.5 : 1}
                       strokeDasharray={p.fragile ? '5 3' : undefined}
                     />
-                    <text x={(p.x + p.dx / 2) * s} y={(p.y + p.dy / 2) * s + 5} fontSize="15" textAnchor="middle" fill="#111">
+                    <text x={(p.x + p.dx / 2) * s} y={(p.y + p.dy / 2) * s + 5} fontSize="17" fontWeight="600" textAnchor="middle" fill="#111">
                       {p.id}
                     </text>
                   </g>
                 ))}
               </g>
-              <text x={3} y={plan.PW * s * 0.6 + 12} fontSize="9" fill="#888">
+              <text x={3} y={plan.PW * s * 0.75 + 12} fontSize="10" fill="#888">
                 {tr('front')}
               </text>
             </svg>
@@ -207,16 +218,16 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
       min="0"
       step="0.1"
       placeholder={placeholder}
-      className={`border rounded px-1 py-0.5 text-xs text-right ${w}`}
+      className={`border rounded px-1 py-0.5 text-sm text-right ${w}`}
       value={value ?? ''}
       onChange={(e) => onChange(e.target.value === '' ? '' : +e.target.value)}
     />
   );
   const field = (label, value, onChange, props = {}) => (
-    <label className="flex flex-col gap-0.5 text-[11px] text-gray-500">
+    <label className="flex flex-col gap-0.5 text-xs text-gray-500">
       {label}
       <input
-        className="border rounded px-1.5 py-1 text-xs text-gray-900"
+        className="border rounded px-1.5 py-1 text-sm text-gray-900"
         value={value}
         onChange={(e) => onChange(props.type === 'number' ? +e.target.value : e.target.value)}
         {...props}
@@ -225,7 +236,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   );
   const btn = (kind, label, disabled, dark = true) => (
     <button
-      className={`${dark ? 'bg-gray-900 text-white' : 'border'} text-xs rounded px-3 py-1.5 disabled:opacity-50`}
+      className={`${dark ? 'bg-gray-900 text-white' : 'border'} text-sm rounded px-3 py-1.5 disabled:opacity-50`}
       disabled={!!busy || disabled}
       onClick={() => make(kind)}
     >
@@ -233,10 +244,10 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
     </button>
   );
   const options = (
-    <div className="flex flex-wrap items-center gap-4 text-xs">
+    <div className="flex flex-wrap items-center gap-4 text-sm">
       <label className="flex items-center gap-1.5">
         {tr('Spares')}
-        <select className="border rounded px-1 py-0.5 text-xs bg-white" value={pack.spareMode === 'line' ? 'line' : 'rule'} onChange={(e) => setPack({ ...pack, spareMode: e.target.value })}>
+        <select className="border rounded px-1 py-0.5 text-sm bg-white" value={pack.spareMode === 'line' ? 'line' : 'rule'} onChange={(e) => setPack({ ...pack, spareMode: e.target.value })}>
           <option value="rule">{tr('Booth-wide by rule, in SPARE boxes')}</option>
           <option value="line">{tr('Per product line')}</option>
         </select>
@@ -261,12 +272,12 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
 
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onMouseDown={onClose}>
-      <div className="bg-white rounded-lg shadow-xl w-full max-w-5xl h-[90vh] flex flex-col" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="bg-white rounded-lg shadow-xl w-full max-w-6xl h-[90vh] flex flex-col" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 py-3 border-b">
           <div>
-            <div className="text-sm font-semibold">{tr('BOM and cost (team only)')}</div>
+            <div className="text-base font-semibold">{tr('BOM and cost (team only)')}</div>
             {data && (
-              <div className="text-[11px] text-gray-500">
+              <div className="text-xs text-gray-500">
                 {tr('Standard cost')} {data.costMonth} · ERP BOM {data.built}
               </div>
             )}
@@ -278,7 +289,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
 
         {!data && (
           <form className="p-6 flex flex-col gap-3 max-w-sm" onSubmit={unlock}>
-            <div className="text-xs text-gray-600">{tr('Costs are company confidential. Enter the team password to open them.')}</div>
+            <div className="text-sm text-gray-600">{tr('Costs are company confidential. Enter the team password to open them.')}</div>
             <input
               type="password"
               autoFocus
@@ -287,10 +298,10 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
               value={pw}
               onChange={(e) => setPw(e.target.value)}
             />
-            <button className="bg-gray-900 text-white text-xs font-medium rounded px-3 py-2 disabled:opacity-50" disabled={!pw || busy}>
+            <button className="bg-gray-900 text-white text-sm font-medium rounded px-3 py-2 disabled:opacity-50" disabled={!pw || busy}>
               {busy ? tr('Opening...') : tr('Open')}
             </button>
-            {err && <div className="text-xs text-red-600">{err}</div>}
+            {err && <div className="text-sm text-red-600">{err}</div>}
           </form>
         )}
 
@@ -301,34 +312,37 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                 <button
                   key={k}
                   onClick={() => setTab(k)}
-                  className={`text-xs px-3 py-1.5 border-b-2 -mb-px ${tab === k ? 'border-gray-900 font-semibold text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-900'}`}
+                  className={`text-sm px-4 py-2.5 border-b-2 -mb-px ${tab === k ? 'border-gray-900 font-semibold text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-900'}`}
                 >
                   {tr(label)}
                 </button>
               ))}
             </div>
             <div className="overflow-auto p-4 flex flex-col gap-4 flex-1">
-              {rows.length === 0 && <div className="text-xs text-gray-500">{tr('No shelving in this layout.')}</div>}
+              {rows.length === 0 && <div className="text-sm text-gray-500">{tr('No shelving in this layout.')}</div>}
 
               {tab === 'cost' && rows.length > 0 && (
                 <>
-                  <table className="w-full text-xs">
+                  <table className="w-full text-sm">
                     <thead className="text-gray-500 text-left border-b">
                       <tr>
-                        <th className="py-1 pr-2">{tr('Product')}</th>
+                        <th className="py-2 pr-3">{tr('Product')}</th>
                         <th className="pr-2">{tr('Size')}</th>
-                        <th className="pr-2">{tr('Frame')}</th>
+                        <th className="pr-3 whitespace-nowrap">{tr('Frame')}</th>
                         <th className="pr-2">{tr('ERP item')}</th>
-                        <th className="pr-2 text-right">{tr('Unit cost')}</th>
-                        <th className="pr-2 text-right">{tr('Qty')}</th>
+                        <th className="pr-3 whitespace-nowrap text-right">{tr('Unit cost')}</th>
+                        <th className="pr-3 whitespace-nowrap text-right">{tr('Qty')}</th>
                         <th className="text-right">{tr('Amount')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {result.lines.map((l) => (
-                        <tr key={l.line} className="border-b align-top">
-                          <td className="py-1.5 pr-2">{l.row.product}</td>
-                          <td className="pr-2 whitespace-nowrap">
+                        <tr key={l.line} className="border-b align-top hover:bg-gray-50">
+                          <td className="py-2.5 pr-3">
+                            <span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded bg-gray-900 text-white text-xs font-semibold">{l.letter}</span>
+                            <span className="font-medium">{rowName(l.row)}</span>
+                          </td>
+                          <td className="py-2.5 pr-3 whitespace-nowrap">
                             {l.row.productId === 'extras' ? '' : (
                               <>
                                 {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
@@ -336,22 +350,24 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                               </>
                             )}
                           </td>
-                          <td className="pr-2">{l.row.frame}</td>
-                          <td className="pr-2">
+                          <td className="py-2.5 pr-3 whitespace-nowrap">{FRAME_KO[l.row.frame] || l.row.frame || ''}</td>
+                          <td className="py-2.5 pr-3">
                             {l.sets.map((s) => (
-                              <div key={s.no + s.role} className="font-mono text-[11px]">
-                                {s.no} ×{s.per}
+                              <div key={s.no + s.role} className="leading-snug">
+                                <span className="font-mono text-xs text-gray-700">{s.no}</span>
+                                <span className="text-gray-500"> {shortErp(s.name)} {s.spec}</span>
+                                <span className="text-gray-900"> ×{s.per}</span>
                               </div>
                             ))}
                             {l.notes.map((n) => (
-                              <div key={n} className={`text-[11px] ${l.ok ? 'text-gray-500' : 'text-amber-700'}`}>
+                              <div key={n} className={`text-xs ${l.ok ? 'text-gray-500' : 'text-amber-700'}`}>
                                 {note(n)}
                               </div>
                             ))}
                           </td>
-                          <td className="pr-2 text-right">{l.sets.length ? won(l.unit) : '-'}</td>
-                          <td className="pr-2 text-right">{l.row.qty}</td>
-                          <td className="text-right">{l.sets.length ? won(l.amount) : '-'}</td>
+                          <td className="py-2.5 pr-3 text-right tabular-nums">{l.sets.length ? won(l.unit) : '-'}</td>
+                          <td className="py-2.5 pr-3 text-right whitespace-nowrap">{l.row.qty}</td>
+                          <td className="py-2.5 text-right tabular-nums font-medium">{l.sets.length ? won(l.amount) : '-'}</td>
                         </tr>
                       ))}
                       <tr className="font-semibold">
@@ -363,8 +379,8 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                     </tbody>
                   </table>
                   {result.missing.length > 0 && (
-                    <div className="text-[11px] text-amber-700">
-                      {tr('No standard cost (counted as 0)')}: {result.missing.join(', ')}
+                    <div className="text-xs text-amber-700">
+                      {tr('No standard cost (counted as 0)')}: {result.missing.map((no) => `${shortErp((data.parts[no] || [])[0]) || ''} ${(data.parts[no] || [])[1] || ''} (${no})`.trim()).join(', ')}
                     </div>
                   )}
                   {options}
@@ -378,14 +394,14 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
               {tab === 'check' && rows.length > 0 && (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-xs">
+                    <div className="text-sm">
                       {tr('Packed')} <b>{packed}</b> / {tickRows.length} · {tr('Checked')} <b>{checked}</b> / {tickRows.length}
                       <div className="w-64 h-1.5 bg-gray-200 rounded mt-1 overflow-hidden">
                         <div className="h-full bg-green-600" style={{ width: `${tickRows.length ? (checked / tickRows.length) * 100 : 0}%` }} />
                       </div>
                     </div>
                     <div className="flex gap-2">
-                      <button className="border text-xs rounded px-3 py-1.5" onClick={() => window.confirm(tr('Clear all ticks?')) && setPack({ ...pack, ticks: {} })}>
+                      <button className="border text-sm rounded px-3 py-1.5" onClick={() => window.confirm(tr('Clear all ticks?')) && setPack({ ...pack, ticks: {} })}>
                         {tr('Clear ticks')}
                       </button>
                       {btn('check', 'Warehouse checklist (xlsx)', !items.length)}
@@ -398,11 +414,12 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                     const own = items.filter((b) => b.letter === L);
                     return (
                       <div key={lineKey(l.row)} className="border rounded">
-                        <div className="px-3 py-2 bg-gray-50 text-xs font-semibold border-b">
-                          {L} · {l.row.productId === 'extras' ? l.row.product : <>{l.row.product} {l.row.width}×{l.row.depth}×{l.row.height} {l.row.levels}{tr('L')} {l.row.frame} × {l.row.qty}</>}
-                          <span className="font-normal text-gray-500"> → {own.map((b) => `${b.id} ${b.title}`).join(' · ')}</span>
+                        <div className="px-3 py-2.5 bg-gray-50 text-sm font-semibold border-b flex flex-wrap items-center gap-y-1">
+                          <span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded bg-gray-900 text-white text-xs">{L}</span>
+                          {l.row.productId === 'extras' ? l.row.product : <>{rowName(l.row)} {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}{tr('L')} · {FRAME_KO[l.row.frame] || l.row.frame} × {l.row.qty}</>}
+                          <span className="ml-2 font-normal text-gray-500">→ {own.map((b) => `${b.id} ${b.title}`).join(' · ')}</span>
                         </div>
-                        <table className="w-full text-xs">
+                        <table className="w-full text-sm">
                           <thead className="text-gray-500 text-left">
                             <tr>
                               <th className="px-3 py-1">{tr('Box')}</th>
@@ -423,8 +440,8 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                               const inBox = own.filter((b) => b.contents.includes(p.no)).map((b) => b.id);
                               return (
                                 <tr key={p.no} className={`border-t ${done ? 'bg-green-50 text-gray-500' : ''}`}>
-                                  <td className="px-3 py-1 whitespace-nowrap">{inBox.join(', ')}</td>
-                                  <td className="pr-2 font-mono text-[11px]">{p.no}</td>
+                                  <td className="px-3 py-1.5 whitespace-nowrap">{inBox.join(', ')}</td>
+                                  <td className="pr-2 font-mono text-xs">{p.no}</td>
                                   <td className="pr-2">
                                     {p.name}
                                     {p.for && <span className="text-gray-500"> · {p.for.join(', ')}{tr(' use')}</span>}
@@ -453,12 +470,12 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
               {tab === 'measure' && rows.length > 0 && (
                 <>
                   <div className="flex items-start justify-between gap-3">
-                    <div className="text-[11px] text-gray-500">
+                    <div className="text-xs text-gray-500">
                       {tr('Estimates come from the ERP part weights and the High Point weighings. Enter what you measure: it replaces the estimate in the pallet plan and the CIPL.')}
                     </div>
                     {btn('check', 'Warehouse checklist (xlsx)', !items.length)}
                   </div>
-                  <table className="text-xs">
+                  <table className="text-sm">
                     <thead className="text-gray-500 text-left">
                       <tr>
                         <th className="pr-2">{tr('Box')}</th>
@@ -500,7 +517,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                       })}
                       <tr className="border-t">
                         <td className="py-1 pr-2 font-semibold">{tr('Pallet')}</td>
-                        <td className="pr-2 text-[11px] text-gray-500" colSpan={2}>
+                        <td className="pr-2 text-xs text-gray-500" colSpan={2}>
                           {tr('Count')} {num(pack.pallet.count, (v) => setPallet('count', v), 'w-10')} · {tr('loaded size for the CIPL, kg is the empty pallet')}
                         </td>
                         <td className="pr-1">{num(pack.pallet.l, (v) => setPallet('l', v))}</td>
@@ -510,7 +527,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                       </tr>
                     </tbody>
                   </table>
-                  <div className="text-xs">
+                  <div className="text-sm">
                     {tr('Boxes')} {items.length} · {tr('measured')} {totals.measured} · {tr('Net')} {totals.net} kg · {tr('Gross')} {totals.gross} kg
                   </div>
                 </>
@@ -518,37 +535,37 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
 
               {tab === 'plan' && rows.length > 0 && (
                 <>
-                  <div className="flex flex-wrap items-end gap-3 text-xs">
-                    <label className="flex flex-col text-[11px] text-gray-500">
+                  <div className="flex flex-wrap items-end gap-3 text-sm">
+                    <label className="flex flex-col text-xs text-gray-500">
                       {tr('Pallet L cm')}
-                      {num(pack.plan && pack.plan.l, (v) => setPlan('l', v), 'w-16', `${tr('auto')} ${plan.PL}`)}
+                      {num(pack.plan && pack.plan.l, (v) => setPlan('l', v), 'w-24', `${tr('auto')} ${plan.PL}`)}
                     </label>
-                    <label className="flex flex-col text-[11px] text-gray-500">
+                    <label className="flex flex-col text-xs text-gray-500">
                       {tr('Pallet W cm')}
-                      {num(pack.plan && pack.plan.w, (v) => setPlan('w', v), 'w-16')}
+                      {num(pack.plan && pack.plan.w, (v) => setPlan('w', v), 'w-24')}
                     </label>
-                    <label className="flex flex-col text-[11px] text-gray-500">
+                    <label className="flex flex-col text-xs text-gray-500">
                       {tr('Max height cm')}
-                      {num(pack.plan && pack.plan.maxH, (v) => setPlan('maxH', v), 'w-16')}
+                      {num(pack.plan && pack.plan.maxH, (v) => setPlan('maxH', v), 'w-24')}
                     </label>
-                    <div className="text-xs ml-2">
+                    <div className="text-sm ml-2">
                       {plan.layers.length}
                       {tr('F')} · {tr('height')} {plan.height} cm · {plan.kg} kg · {tr('centre of mass')} {plan.cog.x >= 0 ? '+' : ''}
                       {plan.cog.x} / {plan.cog.y >= 0 ? '+' : ''}
                       {plan.cog.y} cm
                     </div>
                   </div>
-                  <div className="text-[11px] text-gray-500">
+                  <div className="text-xs text-gray-500">
                     {tr('Heaviest and flattest at the bottom, drawer boxes last on top with nothing on them, each layer turned so the weight stays in the middle. Sizes are estimates until measured.')}
                   </div>
                   {plan.warnings.map((w) => (
-                    <div key={w} className="text-xs text-amber-700">
+                    <div key={w} className="text-sm text-amber-700">
                       ⚠ {w}
                     </div>
                   ))}
                   <div className="flex flex-wrap gap-6 items-start">
                     <PalletView plan={plan} tr={tr} />
-                    <table className="text-xs">
+                    <table className="text-sm">
                       <thead className="text-gray-500 text-left">
                         <tr>
                           <th className="pr-2">#</th>
@@ -581,15 +598,15 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                       </tbody>
                     </table>
                   </div>
-                  <div className="text-[11px] text-gray-500">* {tr('estimate')}</div>
+                  <div className="text-xs text-gray-500">* {tr('estimate')}</div>
                 </>
               )}
 
               {tab === 'docs' && rows.length > 0 && (
                 <div className="grid md:grid-cols-2 gap-4">
                   <div className="border rounded p-3 flex flex-col gap-2">
-                    <div className="text-xs font-semibold">{tr('Issue request (ERP upload)')}</div>
-                    <div className="text-[11px] text-gray-500">
+                    <div className="text-sm font-semibold">{tr('Issue request (ERP upload)')}</div>
+                    <div className="text-xs text-gray-500">
                       {result.parts.length} {tr('parts, one row each, in the ERP issue request columns')}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -601,8 +618,8 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                     <div className="border-t pt-2 mt-1">{btn('cost', 'Cost and BOM detail (xlsx)', false, false)}</div>
                   </div>
                   <div className="border rounded p-3 flex flex-col gap-2">
-                    <div className="text-xs font-semibold">{tr('CIPL (exhibition shipping)')}</div>
-                    <div className="text-[11px] text-gray-500">{tr('Value = standard cost ÷ exchange rate. Boxes, pallet size and weights come from Packing and measuring.')}</div>
+                    <div className="text-sm font-semibold">{tr('CIPL (exhibition shipping)')}</div>
+                    <div className="text-xs text-gray-500">{tr('Value = standard cost ÷ exchange rate. Boxes, pallet size and weights come from Packing and measuring.')}</div>
                     <div className="grid grid-cols-3 gap-2">
                       {field(tr('KRW per US$'), opt.fx, (v) => setOpt('fx', v), { type: 'number', min: 1 })}
                       {field(tr('Boxes'), items.length, () => {}, { readOnly: true })}
@@ -624,7 +641,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                   </div>
                 </div>
               )}
-              {err && <div className="text-xs text-red-600">{err}</div>}
+              {err && <div className="text-sm text-red-600">{err}</div>}
             </div>
           </>
         )}

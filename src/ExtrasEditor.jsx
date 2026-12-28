@@ -17,7 +17,7 @@ export default function ExtrasEditor({ extras = [], setExtras, tr, compact = fal
   };
   const sel = 'border border-gray-300 rounded px-1 py-0.5 text-xs bg-white';
   return (
-    <div className="text-xs">
+    <div className={compact ? 'text-xs' : 'text-sm'}>
       {extras.map((e) => (
         <div key={e.id} className="mb-1 rounded bg-white border border-dashed border-gray-300">
           <div className="flex items-center gap-2 px-2.5 py-1.5">

@@ -220,7 +220,9 @@ const noSpare = (name) => /망치/.test(name || '');
 // what one item is made of: a set's BOM, or a single part itself
 export const bomOf = (data, it) => (it.role === 'part' ? [[it.no, 1]] : data.bom[it.no]);
 // how a line is named on lists and boxes
-export const rowLabel = (r) => (r.productId === 'extras' ? r.product : `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`);
+export const FRAME_KO = { white: '화이트', black: '블랙', silver: '실버' };
+export const rowName = (r) => r.label || r.product;
+export const rowLabel = (r) => (r.productId === 'extras' ? r.product : `${rowName(r)} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${FRAME_KO[r.frame] || r.frame}`);
 const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
 const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
 
@@ -595,7 +597,7 @@ export function koNote(s) {
     .replace(/^1 level: no online set \(sets start at 2 levels\)$/, '1단: 온라인 세트 없음 (2단부터)')
     .replace(/^(\d)-drawer unit: no ERP item$/, '$1단 서랍장: ERP 품번 없음')
     .replace(/^frame (\w+): no (.+) item$/, '프레임 $1: $2 품번 없음')
-    .replace(/^MAX 200 (\w+): no online item.*$/, 'MAX 200 $1: 온라인 품번 없음 (흰색·실버만)');
+    .replace(/^MAX 200 (\w+): no online item.*$/, (m, c) => `MAX 200 ${FRAME_KO[c] || c}: 온라인 품번 없음 (화이트·실버만)`);
 }
 
 // ---------------------------------------------------------------- workbooks
@@ -710,7 +712,7 @@ export async function buildCostWorkbook(data, result, opt) {
   head(a, [['줄', 5], ['제품', 26], ['가로', 7], ['깊이', 7], ['높이', 7], ['단', 5], ['프레임', 8], ['ERP 세트', 46], ['1대 원가', 12], ['대수', 6], ['금액', 14], ['확인', 50]]);
   result.lines.forEach((l) => {
     const r = l.row;
-    a.addRow([l.line, r.product, ...(r.productId === 'extras' ? ['', '', '', '', ''] : [+r.width, +r.depth, +r.height, +r.levels, r.frame]), l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
+    a.addRow([l.line, rowName(r), ...(r.productId === 'extras' ? ['', '', '', '', ''] : [+r.width, +r.depth, +r.height, +r.levels, FRAME_KO[r.frame] || r.frame]), l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
     a.getRow(a.rowCount).getCell(9).numFmt = won;
     a.getRow(a.rowCount).getCell(11).numFmt = won;
     if (!l.ok) a.getRow(a.rowCount).getCell(8).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
@@ -729,7 +731,7 @@ export async function buildCostWorkbook(data, result, opt) {
         const info = data.parts[sub] || [sub, '', 'EA', null];
         if (opt.excludeConsumables !== false && isConsumable(info[0])) return;
         const c = unitCost(data, sub);
-        b.addRow([l.line, l.row.product, s.no, `${s.name} ${s.spec}`, s.per, sub, info[0], info[1], q, info[2], c, l.row.qty, q * s.per * l.row.qty, c === null ? null : c * q * s.per * l.row.qty]);
+        b.addRow([l.line, rowName(l.row), s.no, `${s.name} ${s.spec}`, s.per, sub, info[0], info[1], q, info[2], c, l.row.qty, q * s.per * l.row.qty, c === null ? null : c * q * s.per * l.row.qty]);
         b.getRow(b.rowCount).getCell(11).numFmt = won;
         b.getRow(b.rowCount).getCell(14).numFmt = won;
         if (c === null) b.getRow(b.rowCount).getCell(11).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };

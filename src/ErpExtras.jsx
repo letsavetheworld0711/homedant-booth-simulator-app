@@ -20,7 +20,7 @@ export default function ExtrasTab({ data, extras = [], setExtras, tr, table, spa
     return out.slice(0, 40);
   }, [q, data]);
   return (
-    <div className="flex flex-col gap-4 text-xs">
+    <div className="flex flex-col gap-4 text-sm">
       <div className="text-gray-600">
         {tr('Spares go with the shipment but are not set up in the booth. They are saved with the layout and listed as spare on the issue request and checklist.')}
       </div>
@@ -47,7 +47,7 @@ export default function ExtrasTab({ data, extras = [], setExtras, tr, table, spa
             <tbody>
               {table.map((r) => (
                 <tr key={r.no} className={`border-t ${r.edited ? 'bg-amber-50' : r.qty ? '' : 'text-gray-400'}`}>
-                  <td className="py-0.5 pr-2 font-mono text-[11px]">{r.no}</td>
+                  <td className="py-1.5 pr-2 font-mono text-xs">{r.no}</td>
                   <td className="pr-2">{r.name}</td>
                   <td className="pr-2">{r.spec}</td>
                   <td className="pr-2">{r.for.join(', ')}</td>
@@ -93,7 +93,7 @@ export default function ExtrasTab({ data, extras = [], setExtras, tr, table, spa
               return r.items.map((it, k) => (
                 <tr key={e.id + k} className={k ? '' : 'border-t'}>
                   <td className="py-1 pr-2 align-top">{k ? '' : extraLabel(e)}</td>
-                  <td className="pr-2 font-mono text-[11px]">{it.no}</td>
+                  <td className="pr-2 font-mono text-xs">{it.no}</td>
                   <td className="pr-2">{it.name} {it.spec}</td>
                   <td className="pr-2 text-right">{it.per}</td>
                 </tr>
@@ -111,7 +111,7 @@ export default function ExtrasTab({ data, extras = [], setExtras, tr, table, spa
             <tbody>
               {hits.map((h) => (
                 <tr key={h.type + h.no} className="border-t">
-                  <td className="py-1 pr-2 font-mono text-[11px]">{h.no}</td>
+                  <td className="py-1 pr-2 font-mono text-xs">{h.no}</td>
                   <td className="pr-2">{h.name}</td>
                   <td className="pr-2">{h.spec}</td>
                   <td className="pr-2 text-gray-500">{h.type === 'set' ? tr('Set') : tr('Single part')}</td>
