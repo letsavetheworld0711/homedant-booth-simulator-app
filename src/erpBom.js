@@ -176,6 +176,21 @@ export function matchRow(row, data) {
     return { items, notes: ['no matching rule (no online item)'], ok: false };
   }
   if (opts.addon) notes.push('add-ons are not in the item');
+  // a mesh board on the side: the board and its clear brackets (ERP item
+  // master: 공용/부속/메쉬보드/W|B, 홈던트/부속/메쉬보드브라켓/N)
+  if (opts.meshBoard) {
+    const [size, color, , , pcs] = opts.meshBoard.split(':');
+    const [mw, mh] = size.split('x').map(Number);
+    const k = parseInt(pcs, 10) || 1;
+    const c2 = color === 'black' ? 'B' : 'W';
+    const spec = `${Math.max(mw, mh)}*${Math.min(mw, mh)}`;
+    const no = { '800*400': `3S56${c2}800400`, '600*500': `3S56${c2}500600`, '400*300': `3S56${c2}300400` }[spec];
+    if (no) {
+      items.push({ no, name: `공용/부속/메쉬보드/${c2}`, spec: no.endsWith('500600') ? '500*600' : no.endsWith('300400') ? '300*400' : '800*400', per: k, role: 'part' });
+      items.push({ no: '3S56T110021', name: '홈던트/부속/메쉬보드브라켓/N', spec: '투명', per: 4 * k, role: 'part' });
+      notes.push('mesh board: 4 brackets per board (assumed)');
+    } else notes.push(`mesh board ${size}: ERP item not found`);
+  }
   const ok = items.length > 0 && !notes.some((s) => s.endsWith('not found') || s.includes('no ERP item'));
   return { items, notes, ok };
 }
@@ -228,20 +243,23 @@ const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeComp
 
 // Spares for the whole booth, one pool per part (not per product), packed
 // apart in the SPARE boxes. Rule set by Dennis for NHS 2027 (2026-12-28):
-//   boards 2 per size; cabinet covers and door panels 1; perforated beams
-//   1; posts and beams 2 per length; small parts 2 per kind; the drawer
-//   unit: one more drawer (its parts for one drawer); nothing for MAX 200,
-//   the hammer, casters (take a caster set as a spare product instead).
-const SPARE_RULE_NOTE = 'spares: boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200';
+//   9T boards 2 per size; 6T boards, cabinet covers, door panels 1;
+//   perforated beams 1; posts and beams 1 per length; small parts
+//   (safety feet, brackets, bolts, hooks...) 4 per kind; the drawer unit:
+//   one drawer's parts; nothing for MAX 200, the hammer, casters (a caster
+//   set goes as a spare product) or long rods, rails and mesh boards.
+const SPARE_RULE_NOTE = 'spares: 9T boards 2, 6T boards, covers and doors 1, perforated 1, posts and beams 1, small parts 4, one drawer, none for MAX 200';
+const SMALL = /안전좌|브라켓|볼트|너트|후크|핀|캡|클립|와셔|나사|스크류|손잡이|가드|고무/;
 function ruleSpare(info) {
   const [name, , , , kg] = info;
   if (noSpare(name) || /바퀴/.test(name)) return 0;
-  if (/커버|도어/.test(name) && /합판/.test(name)) return 1;
-  if (/합판/.test(name)) return 2;
+  if (/^공용\/9T\/합판/.test(name) && !/도어|커버/.test(name)) return 2;
+  if (/합판/.test(name)) return 1;
   if (/타공/.test(name)) return 1;
-  if (/기둥|받침/.test(name)) return 2;
-  if (/봉|레일|핸들바|서랍장\(/.test(name)) return 0;
-  return (kg || 0) < 0.1 ? 2 : 0;
+  if (/브라켓|클립|안전좌|볼트|너트|후크|핀\b|캡|와셔|나사|손잡이|가드/.test(name) && !/서랍장\(/.test(name)) return 4;
+  if (/기둥|받침/.test(name)) return 1;
+  if (/메쉬보드\/|봉|레일|핸들바|서랍장\(/.test(name)) return 0;
+  return SMALL.test(name) || (kg || 0) < 0.1 ? 4 : 0;
 }
 
 // rows -> lines with sets, cost, weight and parts, plus the parts to issue.
@@ -298,7 +316,7 @@ export function computeBom(rows, data, opt = {}) {
   });
   // box letters: products A, B, C...; the spares S
   let k = 0;
-  lines.forEach((l) => (l.letter = l.row.productId === 'extras' ? 'S' : boxLetter(k++)));
+  lines.forEach((l) => (l.letter = l.row.productId === 'extras' ? 'S' : l.row.mark || boxLetter(k++)));
   const spareTable = [];
   if (byRule) {
     // what the booth uses, part by part, and which products use it
@@ -329,15 +347,19 @@ export function computeBom(rows, data, opt = {}) {
       spareTable.push({ no, name: info[0], spec: info[1], for: u.letters, rule, qty: n, edited: n !== rule });
       if (!n) return;
       let p = spareLine.parts.find((x) => x.no === no);
+      if (p && p.fromExtras === undefined) p.fromExtras = p.spare;
       if (!p) {
         p = { no, name: info[0], spec: info[1], unit: info[2], need: 0, spare: 0, qty: 0, weight: info[4] || 0, fragile: false };
         spareLine.parts.push(p);
       }
+      p.fromExtras = p.fromExtras || 0;
       p.spare += n;
       p.qty += n;
+      p.rule = n;
       p.for = u.letters;
       spareLine.weight += (info[4] || 0) * n;
     });
+    spareLine.parts.forEach((p) => p.fromExtras === undefined && (p.fromExtras = p.rule ? 0 : p.spare));
     spareLine.parts.sort(byName);
     if (!spareLine.parts.length) lines.splice(lines.indexOf(spareLine), 1);
     else spareLine.notes = [...spareLine.notes, SPARE_RULE_NOTE];
@@ -589,7 +611,9 @@ export function koNote(s) {
     .replace(/^assumed: levels with a bar use the hanger add-a-level pack$/, '가정: 봉이 걸리는 단은 행거 단추가, 나머지는 선반 단추가')
     .replace(/^connecting brackets: ERP item not checked$/, '연결브라켓: ERP 품목 확인 안 됨')
     .replace(/^connecting brackets: corner connecting brackets, half left and half right$/, '연결브라켓: 코너연결브라켓 좌·우 반씩')
-    .replace(/^spares: .*$/, '여분 규칙: 합판 2, 커버·도어 1, 타공 1, 기둥·받침 2, 작은 부품 2, 서랍 1칸 분, MAX 200 제외')
+    .replace(/^spares: .*$/, '여분 규칙: 9T 합판 2, 6T 합판·커버·도어 1, 타공 1, 기둥·받침 1, 작은 부품 4, 서랍 1칸 분, MAX 200 제외')
+    .replace(/^mesh board: 4 brackets per board \(assumed\)$/, '메쉬보드: 판 1장에 브라켓 4개 (가정)')
+    .replace(/^mesh board (\S+): ERP item not found$/, '메쉬보드 $1: ERP 품번 없음')
     .replace(/^export item H1H611 \(no online item\)$/, '수출 품번 H1H611 기준 (온라인 품번 없음)')
     .replace(/^open-base sets come as 2\.5 levels only$/, '하단오픈 세트는 2.5단 한 가지')
     .replace(/^add-ons are not in the item$/, '애드온은 품번에 없음')
@@ -617,7 +641,9 @@ function copyStyle(ws, fromRow, toRow, cols) {
   ws.getRow(toRow).height = ws.getRow(fromRow).height;
 }
 
-// 기타출고요청입력: one row per part, the ERP upload columns
+// 기타출고요청입력: one row per part (same part once), the ERP upload
+// columns A to K as they are, 요청수량 = product + spare. To the right of
+// the upload columns: the product and spare counts apart (L, M).
 export async function buildIssueWorkbook(data, result, opt) {
   const ExcelJS = await excel();
   const wb = new ExcelJS.Workbook();
@@ -625,14 +651,21 @@ export async function buildIssueWorkbook(data, result, opt) {
   const ws = wb.worksheets[0];
   const last = ws.rowCount;
   for (let r = last; r >= 3; r--) {
-    for (let c = 1; c <= 11; c++) ws.getRow(r).getCell(c).value = null;
+    for (let c = 1; c <= 13; c++) ws.getRow(r).getCell(c).value = null;
   }
+  const head = ws.getRow(2);
+  head.getCell(12).value = '제품용';
+  head.getCell(13).value = '여분';
+  [12, 13].forEach((c) => {
+    head.getCell(c).style = JSON.parse(JSON.stringify(head.getCell(10).style || {}));
+    ws.getColumn(c).width = 9;
+  });
   result.parts.forEach((p, i) => {
     const r = 3 + i;
     if (r > 3) copyStyle(ws, 3, r, 11);
     const q = Math.ceil(p.qty - 1e-9);
-    const note = [opt.note, p.spare ? `여유분 ${p.spare}` : ''].filter(Boolean).join(' / ');
-    ws.getRow(r).values = [p.name, p.no, p.spec, p.unit, q, opt.issueType, p.unit, q, opt.center, note, ''];
+    const note = [opt.note, p.spare ? `제품용 ${p.need} + 여분 ${p.spare}` : ''].filter(Boolean).join(' / ');
+    ws.getRow(r).values = [p.name, p.no, p.spec, p.unit, q, opt.issueType, p.unit, q, opt.center, note, '', p.need, p.spare];
   });
   return wb.xlsx.writeBuffer();
 }
@@ -757,34 +790,60 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
     for (let c = from; c <= to; c++) Object.assign(ws.getRow(r).getCell(c), style);
   };
 
-  const a = wb.addWorksheet('포장 체크리스트');
+  const a = wb.addWorksheet('물류 포장 리스트');
   page(a, false);
-  [['박스', 8], ['품번', 16], ['품명', 34], ['규격', 18], ['필요', 7], ['여유', 7], ['출고', 7], ['담음', 7], ['확인', 7]].forEach(([, w], i) => (a.getColumn(i + 1).width = w));
-  a.addRow([`포장 체크리스트 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
+  [['박스', 8], ['품번', 16], ['품명', 34], ['규격', 18], ['수량', 7], ['어느 제품용', 18], ['담음', 7], ['확인', 7]].forEach(([, w], i) => (a.getColumn(i + 1).width = w));
+  a.addRow([`물류 포장 리스트 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
   a.addRow([`${opt.date || ''}  ·  제품 ${result.lines.filter((l) => l.parts.length).length}종 ${result.lines.reduce((s, l) => s + (l.parts.length ? l.row.qty : 0), 0)}대  ·  박스 ${boxes.length}개  ·  예상 무게 ${Math.round(boxes.reduce((s, b) => s + b.est.kg, 0))} kg`]);
-  a.addRow(['담음: 창고(포장하는 사람)  ·  확인: 영업 담당  ·  여유분은 현장 예비용']).font = { size: 9, color: { argb: 'FF666666' } };
-  result.lines.forEach((l, i) => {
-    if (!l.parts.length) return;
+  a.addRow(['제품(A, B, C…)과 여분(S)은 따로 포장해요. 기호는 앱과 배치도면의 기호와 같아요. 담음: 창고(포장하는 사람) · 확인: 영업 담당']).font = { size: 9, color: { argb: 'FF666666' } };
+  const spareLast = [...result.lines.filter((l) => l.row.productId !== 'extras'), ...result.lines.filter((l) => l.row.productId === 'extras')];
+  spareLast.forEach((l) => {
+    const spare = l.row.productId === 'extras';
+    // a product with no ERP item (e.g. MAX 200 black): listed, prepared apart
+    if (!l.parts.length) {
+      if (spare) return;
+      a.addRow([]);
+      const t = a.addRow([`${l.letter}  ${rowLabel(l.row)}  × ${l.row.qty}   →  ERP 품번 없음: 기타출고에 안 들어가요. 따로 준비 (${l.notes.map(koNote).join(' · ')})`]);
+      t.font = { bold: true, color: { argb: 'FFB45309' } };
+      a.mergeCells(t.number, 1, t.number, 8);
+      t.getCell(1).fill = grey;
+      return;
+    }
     const own = boxes.filter((b) => b.line === l);
     const r = l.row;
     a.addRow([]);
-    const t = a.addRow([`${l.letter}  ${rowLabel(r)}  × ${r.qty}   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
-    t.font = { bold: true };
-    a.mergeCells(t.number, 1, t.number, 9);
-    t.getCell(1).fill = grey;
-    const h = a.addRow(['박스', '품번', '품명', '규격', '필요', '여유', '출고', '담음', '확인']);
+    const t = a.addRow([`${l.letter}  ${spare ? '여분 (따로 포장, 부스에 설치 안 함)' : `${rowLabel(r)}  × ${r.qty}`}   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
+    t.font = { bold: true, color: spare ? { argb: 'FFB45309' } : undefined };
+    a.mergeCells(t.number, 1, t.number, 8);
+    t.getCell(1).fill = spare ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3DC' } } : grey;
+    const h = a.addRow(['박스', '품번', '품명', '규격', spare ? '여분' : '수량', spare ? '어느 제품용' : '', '담음', '확인']);
     h.font = { bold: true, size: 9 };
-    cells(a, h.number, 1, 9, { border });
+    cells(a, h.number, 1, 8, { border });
     l.parts.forEach((p) => {
       const inBox = own.filter((b) => b.contents.includes(p.no)).map((b) => b.id.split('-')[1]);
-      const row = a.addRow([`${l.letter}-${inBox.join(',')}`, p.no, p.for ? `${p.name}  (${p.for.join(',')}용)` : p.name, p.spec, p.need, p.spare || '', p.qty, '☐', '☐']);
-      cells(a, row.number, 1, 9, { border });
-      row.getCell(7).font = { bold: true };
-      [5, 6, 7, 8, 9].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center' }));
+      const forText = spare ? [p.for && p.rule ? `${p.for.join(',')}용 ${p.rule}` : '', p.fromExtras ? `여분 제품 ${p.fromExtras}` : ''].filter(Boolean).join(' · ') : '';
+      const row = a.addRow([`${l.letter}-${inBox.join(',')}`, p.no, p.name, p.spec, p.qty, forText, '☐', '☐']);
+      cells(a, row.number, 1, 8, { border });
+      row.getCell(5).font = { bold: true };
+      [5, 7, 8].forEach((c) => (row.getCell(c).alignment = { horizontal: 'center' }));
+      row.getCell(6).font = { size: 9 };
     });
   });
-  a.addRow([]);
-  a.addRow(['출고 합계: 기타출고 요청서와 같은 수량']).font = { size: 9, color: { argb: 'FF666666' } };
+
+  // part totals: the same numbers as the issue request
+  const t2 = wb.addWorksheet('부품 합계');
+  page(t2, false);
+  [['품번', 16], ['품명', 36], ['규격', 18], ['제품용', 9], ['여분', 9], ['합계', 9]].forEach(([, w], i) => (t2.getColumn(i + 1).width = w));
+  t2.addRow([`부품 합계 · ${opt.title || ''}`]).font = { bold: true, size: 14 };
+  t2.addRow(['기타출고 요청서의 요청수량과 같아야 해요.']).font = { size: 9, color: { argb: 'FF666666' } };
+  const ht = t2.addRow(['품번', '품명', '규격', '제품용', '여분', '합계']);
+  ht.font = { bold: true };
+  cells(t2, ht.number, 1, 6, { border, fill: grey });
+  result.parts.forEach((p) => {
+    const row = t2.addRow([p.no, p.name, p.spec, p.need, p.spare, p.qty]);
+    cells(t2, row.number, 1, 6, { border });
+    row.getCell(6).font = { bold: true };
+  });
 
   const b = wb.addWorksheet('무게·사이즈 측정');
   page(b, false);

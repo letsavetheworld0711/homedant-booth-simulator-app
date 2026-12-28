@@ -18,6 +18,7 @@ import {
   FRAME_KO,
 } from './erpBom.js';
 import ExtrasTab, { extrasRow } from './ErpExtras.jsx';
+import { extraLabel, extraParts } from './extras.js';
 
 // in-house only: BOM, standard cost, packing checklist, pallet plan, issue
 // request and CIPL for the layout. The data opens with the team password and
@@ -55,6 +56,7 @@ const hue = (letter) => ((letter.charCodeAt(0) - 65) * 47) % 360;
 const fillOf = (b) => `hsl(${hue(b.letter)} 55% ${b.kind === 'boards' ? 82 : 70}%)`;
 
 const TABS = [
+  ['ship', 'Shipping list'],
   ['cost', 'Cost'],
   ['extras', 'Spares to take'],
   ['check', 'Checklist'],
@@ -149,7 +151,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
-  const [tab, setTab] = useState(initialTab || 'cost');
+  const [tab, setTab] = useState(initialTab || 'ship');
   const [issue, setIssue] = useState({ issueType: 'A/S', center: '해외영업3파트', note: '' });
   const [cipl, setCipl] = useState(null);
   const [pack, setPackState] = useState(() => ({
@@ -204,7 +206,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
       if (kind === 'check')
         download(
           await buildChecklistWorkbook(data, result, items, { title, date: new Date().toISOString().slice(0, 10), meas: pack.meas, pallet: pack.pallet, plan }),
-          `${base}_포장체크리스트.xlsx`
+          `${base}_물류포장리스트.xlsx`
         );
     } catch (ex) {
       setErr(ex.message);
@@ -320,6 +322,126 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
             </div>
             <div className="overflow-auto p-4 flex flex-col gap-4 flex-1">
               {rows.length === 0 && <div className="text-sm text-gray-500">{tr('No shelving in this layout.')}</div>}
+
+              {tab === 'ship' && rows.length > 0 && (
+                <>
+                  <div>
+                    <div className="text-base font-semibold mb-2">{tr('Products to ship')}</div>
+                    <table className="w-full text-sm">
+                      <thead className="text-gray-500 text-left border-b">
+                        <tr>
+                          <th className="py-2 pr-3">{tr('Product')}</th>
+                          <th className="pr-3">{tr('Size')}</th>
+                          <th className="pr-3 whitespace-nowrap">{tr('Frame')}</th>
+                          <th className="pr-3 text-right whitespace-nowrap">{tr('Qty')}</th>
+                          <th className="pr-3">{tr('Note')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.lines
+                          .filter((l) => l.row.productId !== 'extras')
+                          .map((l) => {
+                            const mesh = (/meshBoard=(\d+)x(\d+)/.exec(l.row.options || '') || []).slice(1);
+                            return (
+                              <tr key={l.line} className="border-b">
+                                <td className="py-2 pr-3">
+                                  <span className="inline-flex items-center justify-center min-w-6 h-6 px-1 mr-2 rounded bg-gray-900 text-white text-xs font-semibold">{l.letter}</span>
+                                  <span className="font-medium">{rowName(l.row)}</span>
+                                </td>
+                                <td className="pr-3 whitespace-nowrap">
+                                  {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
+                                  {tr('L')}
+                                </td>
+                                <td className="pr-3">{FRAME_KO[l.row.frame] || l.row.frame}</td>
+                                <td className="pr-3 text-right">{l.row.qty}</td>
+                                <td className="pr-3 text-gray-600">
+                                  {mesh.length ? `${tr('Mesh board')} ${mesh[0]}×${mesh[1]}` : ''}
+                                  {!l.ok && <span className="text-amber-700">{l.notes.map(note).join(' · ')}</span>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {extras.length > 0 && (
+                    <div>
+                      <div className="text-base font-semibold mb-2">{tr('Also taking')}</div>
+                      <div className="flex flex-wrap gap-3">
+                        {extras.filter((e) => +e.qty > 0).map((e) => (
+                          <div key={e.id} className="border border-dashed border-amber-400 bg-amber-50/50 rounded px-3 py-2 text-sm min-w-60">
+                            <div className="font-medium">
+                              <span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded bg-amber-600 text-white text-xs font-semibold">S</span>
+                              {extraLabel(e)} × {e.qty}
+                            </div>
+                            <div className="mt-1 text-xs text-gray-600 pl-8">{extraParts(e).map(([n, q]) => `${n} ${q * e.qty}`).join(' · ')}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex items-end justify-between mb-1">
+                      <div className="text-base font-semibold">
+                        {tr('All parts')} <span className="text-sm font-normal text-gray-500">{result.parts.length}</span>
+                      </div>
+                      <div className="flex gap-2">
+                        {btn('issue', 'Issue request (xlsx)', !result.parts.length)}
+                        {btn('check', 'Warehouse checklist (xlsx)', !items.length, false)}
+                      </div>
+                    </div>
+                    <div className="text-xs text-gray-500 mb-2">{tr('Spare counts follow the rule; change any count here. Changes are saved with the design.')}</div>
+                    <table className="w-full text-sm">
+                      <thead className="text-gray-500 text-left border-b sticky top-0 bg-white">
+                        <tr>
+                          <th className="py-2 pr-3">{tr('Item no.')}</th>
+                          <th className="pr-3">{tr('Part')}</th>
+                          <th className="pr-3">{tr('Spec')}</th>
+                          <th className="pr-3 text-right whitespace-nowrap">{tr('For products')}</th>
+                          <th className="pr-3 text-right whitespace-nowrap">{tr('Spare item')}</th>
+                          <th className="pr-1 text-right whitespace-nowrap">{tr('Total')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.parts.map((p) => {
+                          const t = (result.spareTable || []).find((x) => x.no === p.no);
+                          const fromExtras = p.spare - (t ? t.qty : 0);
+                          return (
+                            <tr key={p.no} className={`border-b ${t && t.edited ? 'bg-amber-50' : ''}`}>
+                              <td className="py-1.5 pr-3 font-mono text-xs text-gray-700">{p.no}</td>
+                              <td className="pr-3">{p.name}</td>
+                              <td className="pr-3 text-gray-600">{p.spec}</td>
+                              <td className="pr-3 text-right tabular-nums">{p.need}</td>
+                              <td className="pr-3 text-right whitespace-nowrap">
+                                {t && pack.spareMode !== 'line' ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    className={`w-14 border rounded px-1 py-0.5 text-right ${t.edited ? 'border-amber-500 font-semibold' : ''}`}
+                                    value={t.qty}
+                                    title={`${tr('Rule')} ${t.rule}`}
+                                    onChange={(ev) => {
+                                      const v = ev.target.value;
+                                      const next = { ...spareEdits };
+                                      if (v === '' || +v === t.rule) delete next[p.no];
+                                      else next[p.no] = Math.max(0, Math.round(+v));
+                                      setSpareEdits && setSpareEdits(next);
+                                    }}
+                                  />
+                                ) : (
+                                  <span className="tabular-nums">{p.spare - fromExtras || ''}</span>
+                                )}
+                                {fromExtras > 0 && <span className="ml-1 text-xs text-amber-700">+{fromExtras} S</span>}
+                              </td>
+                              <td className="pr-1 text-right font-semibold tabular-nums">{p.qty}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
 
               {tab === 'cost' && rows.length > 0 && (
                 <>

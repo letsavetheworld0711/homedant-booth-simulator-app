@@ -1016,6 +1016,33 @@ function footHalf(p, outer) {
   const turned = Math.round((p.rotation || 0) / 90) % 2 !== 0;
   return { hw: ((turned ? d : w) * MM_TO_M) / 2, hd: ((turned ? w : d) * MM_TO_M) / 2 };
 }
+// Letters for the shelving, as on the layout drawing: from the back left
+// corner along the back wall, then down the right wall, the front, the
+// left wall, then the free-standing ones front to back. The same letters
+// go on the product list, the BOM panel, the packing list and the drawing.
+const WALL_GAP = 0.15; // m: counts as against the wall
+function layoutMarks(products, booth) {
+  const W = (booth.width * MM_TO_M) / 2,
+    D = (booth.depth * MM_TO_M) / 2;
+  const list = products
+    .filter((p) => {
+      const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
+      return tpl && isLevelProduct(tpl);
+    })
+    .map((p) => {
+      const { hw, hd } = footHalf(p, false);
+      const { x, z } = p.position;
+      const side = z - hd <= -D + WALL_GAP ? 0 : x + hw >= W - WALL_GAP ? 1 : z + hd >= D - WALL_GAP ? 2 : x - hw <= -W + WALL_GAP ? 3 : 4;
+      const key = [x, z, -x, -z, z][side];
+      const key2 = side === 4 ? x : 0;
+      return { p, side, key, key2 };
+    })
+    .sort((a, b) => a.side - b.side || a.key - b.key || a.key2 - b.key2);
+  const marks = new Map();
+  list.forEach((e, i) => marks.set(e.p.instanceId, i < 26 ? String.fromCharCode(65 + i) : `Z${i - 25}`));
+  return marks;
+}
+
 // door geometry in scene metres: hinge point, leaf length, side the leaf opens to
 function doorGeom(booth) {
   const door = roomDoor(booth);
@@ -1534,7 +1561,6 @@ const KO = {
   "Basic": "기본",
   "Levels": "단",
   "Display": "진열",
-  "Mesh board": "메쉬보드",
   "Side mesh board": "측면 메쉬보드",
   "Width × height (mm)": "가로 × 세로 (mm)",
   "Side depth": "측면 깊이",
@@ -1641,7 +1667,15 @@ const KO = {
   "Not set up in the booth. Edit in BOM, cost, issue request, CIPL (team).": "부스에 설치하지 않는 여분. 'BOM·원가·기타출고·CIPL (사내)'에서 수정",
   "Leave out packing consumables (foam, pads, tags)": "포장 소모품 제외 (발포지, 패드, 행택)",
   "Packing and measuring": "포장·측정",
-  "Warehouse checklist (xlsx)": "창고 체크리스트 (xlsx)",
+  "Warehouse checklist (xlsx)": "물류 포장 리스트 (xlsx)",
+  "Shipping list": "출고 목록",
+  "Products to ship": "보내는 제품",
+  "Also taking": "추가로 가져갈 것",
+  "All parts": "전체 부품",
+  "For products": "제품용",
+  "Total": "합계",
+  "Spare counts follow the rule; change any count here. Changes are saved with the design.": "여분 수량은 규칙으로 채워져요. 여기서 숫자를 바꾸면 노란색으로 표시되고 디자인과 같이 저장돼요.",
+  "Mesh board": "메쉬보드",
   "Print the checklist, tick the parts while packing, write each box size and weight, then enter them here for the CIPL.": "체크리스트를 뽑아 포장하면서 부품을 체크하고, 박스마다 사이즈와 무게를 적은 뒤 여기에 넣으면 CIPL에 들어가요.",
   "Box": "박스",
   "Est. kg": "예상 kg",
@@ -9761,6 +9795,7 @@ function BoothSimulator() {
   // the shelving in the layout, one entry per identical unit (ERP list, BOM)
   const productRows = (includeMesh = false) => {
     const rows = new Map();
+    const marks = layoutMarks(products, booth);
     products.forEach((p) => {
       const tpl = PRODUCT_LIBRARY.find((t) => t.id === p.productId);
       if (!tpl || !isLevelProduct(tpl)) return;
@@ -9789,15 +9824,18 @@ function BoothSimulator() {
         opts.join(' '),
       ];
       const key = line.join('|');
-      const r = rows.get(key) || { line, qty: 0 };
+      const r = rows.get(key) || { line, qty: 0, marks: [] };
       r.qty += 1;
+      if (marks.has(p.instanceId)) r.marks.push(marks.get(p.instanceId));
       rows.set(key, r);
     });
-    return [...rows.values()].map(({ line, qty }) => {
+    // in drawing order, by the first letter
+    const ord = (m) => (m.length ? m.slice().sort()[0] : '~');
+    return [...rows.values()].sort((a, b) => (ord(a.marks) < ord(b.marks) ? -1 : 1)).map(({ line, qty, marks: ms }) => {
       const [product, productId, brand, width, depth, height, levels, frame, board, options] = line;
       // the team's panel and paperwork are in Korean: the Korean product name
       const tplName = (PRODUCT_LIBRARY.find((t) => t.id === productId) || {}).name || product;
-      return { line, product, label: KO[tplName] || product, productId, brand, width, depth, height, levels, frame, board, options, qty };
+      return { line, product, label: KO[tplName] || product, mark: ms.sort().join(','), productId, brand, width, depth, height, levels, frame, board, options, qty };
     });
   };
 
@@ -10628,7 +10666,7 @@ function BoothSimulator() {
                 onClick={() => {
                   setOpenMenu(null);
                   setErpTab('cost');
-                  setErpOpen(productRows());
+                  setErpOpen(productRows(true));
                 }}
               >
                 <Download className="w-3.5 h-3.5" /> {tr('BOM, cost, issue request, CIPL (team)')}
@@ -11050,13 +11088,14 @@ function BoothSimulator() {
           {!selected ? (
             <BoothOverview
               products={products}
+              marks={layoutMarks(products, booth)}
               warnings={warnings}
               extras={booth.extras || []}
               setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
               editedSpares={Object.keys(booth.spareEdits || {}).length}
               onSpareParts={() => {
                 setErpTab('extras');
-                setErpOpen(productRows());
+                setErpOpen(productRows(true));
               }}
               onSelect={(id) => !lockedRef.current && setSelectedId(id)}
             />
@@ -11812,8 +11851,11 @@ function BuyerPanel({ base, tpl, setBase, compare, setCompare }) {
 
 /* Right panel when nothing is selected: what is in the booth, and any
    placement reminders. Click a line to select that product.           */
-function BoothOverview({ products, warnings, extras = [], setExtras, editedSpares = 0, onSpareParts, onSelect }) {
+function BoothOverview({ products, warnings, marks = new Map(), extras = [], setExtras, editedSpares = 0, onSpareParts, onSelect }) {
   const nWarn = Object.keys(warnings).length;
+  // shelving in drawing order (A, B, C...), then the rest
+  const ord = (p) => marks.get(p.instanceId) || '~';
+  const sorted = [...products].sort((a, b) => (ord(a).length - ord(b).length) || (ord(a) < ord(b) ? -1 : ord(a) > ord(b) ? 1 : 0));
   return (
     <div className="flex-1 overflow-y-auto p-4">
       <div className="text-sm font-semibold text-gray-900 mb-1">{tr('In this booth')}</div>
@@ -11822,12 +11864,15 @@ function BoothOverview({ products, warnings, extras = [], setExtras, editedSpare
           ? tr('Click a product here or in the 3D view to edit it.')
           : tr('Add products from the list on the left.')}
       </div>
-      {products.map((p) => (
+      {sorted.map((p) => (
         <button
           key={p.instanceId}
           onClick={() => onSelect(p.instanceId)}
           className="w-full flex items-center gap-2 text-left text-xs px-2.5 py-2 mb-1 rounded bg-white border border-gray-200 hover:border-gray-400"
         >
+          <span className={`inline-flex items-center justify-center w-5 h-5 rounded text-[10px] font-semibold flex-none ${marks.has(p.instanceId) ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-400'}`}>
+            {marks.get(p.instanceId) || '·'}
+          </span>
           <span className="flex-1 truncate text-gray-800">{tr(p.name)}</span>
           <span className="text-gray-400 tabular-nums">
             {p.width}×{p.depth}×{p.height}
