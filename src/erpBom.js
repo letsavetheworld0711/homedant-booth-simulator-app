@@ -74,6 +74,12 @@ function parseOpts(s) {
 // one product line -> ERP sets. Row fields as in the ERP product list (CSV).
 export function matchRow(row, data) {
   const pid = row.productId;
+  // spares taken along (saved with the layout): ERP sets and single parts
+  if (pid === 'extras') {
+    const items = (row.extras || []).filter((e) => e.no && +e.qty > 0).map((e) => ({ no: e.no, name: e.name, spec: e.spec, per: +e.qty, role: e.type === 'part' ? 'part' : 'set' }));
+    const notes = [...new Set((row.extras || []).map((e) => e.note).filter(Boolean))];
+    return { items, notes, ok: items.length > 0 };
+  }
   const W = +row.width, D = +row.depth, H = +row.height, n = +row.levels;
   const col = row.frame;
   const opts = parseOpts(row.options);
@@ -206,6 +212,10 @@ export function setCost(data, no) {
 export const isConsumable = (name) => /^\[소모품\]/.test(name || '');
 // spare parts go with every part line, but not with the tool
 const noSpare = (name) => /망치/.test(name || '');
+// what one item is made of: a set's BOM, or a single part itself
+export const bomOf = (data, it) => (it.role === 'part' ? [[it.no, 1]] : data.bom[it.no]);
+// how a line is named on lists and boxes
+export const rowLabel = (r) => (r.productId === 'extras' ? r.product : `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`);
 const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
 const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
 
@@ -227,9 +237,9 @@ export function computeBom(rows, data, opt = {}) {
     const fragile = new Set(); // parts of a drawer unit (packed apart, on top)
     const sets = m.items.map((it) => {
       let cost = 0;
-      (data.bom[it.no] || []).forEach(([sub, q]) => {
+      (bomOf(data, it) || []).forEach(([sub, q]) => {
         const info = partInfo(data, sub);
-        if (excl && isConsumable(info[0])) return;
+        if (excl && isConsumable(info[0]) && it.role !== 'part') return;
         const c = unitCost(data, sub);
         if (c === null) missing.add(sub);
         cost += (c || 0) * q;
@@ -238,15 +248,17 @@ export function computeBom(rows, data, opt = {}) {
         if (it.role === 'drawers') fragile.add(sub);
       });
       unit += cost * it.per;
-      return { ...it, cost: data.bom[it.no] ? Math.round(cost) : null };
+      return { ...it, cost: bomOf(data, it) ? Math.round(cost) : null };
     });
     unit = Math.round(unit);
     total += unit * row.qty;
     const lineParts = [...own.entries()]
       .map(([no, q]) => {
         const info = partInfo(data, no);
-        const need = Math.ceil(q * row.qty - 1e-9);
-        const spare = need > 0 && !noSpare(info[0]) ? spares : 0;
+        const n = Math.ceil(q * row.qty - 1e-9);
+        // the spares line is all spare; other lines get the per-line spares
+        const need = row.productId === 'extras' ? 0 : n;
+        const spare = row.productId === 'extras' ? n : need > 0 && !noSpare(info[0]) ? spares : 0;
         return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
       })
       .sort(byName);
@@ -301,7 +313,7 @@ export function packingItems(result, meas = {}) {
     if (!l.parts.length) return;
     const L = boxLetter(i);
     const r = l.row;
-    const label = `${r.product} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${r.frame}`;
+    const label = rowLabel(r);
     const add = (kind, est, title, contents) => {
       const id = `${L}-${items.filter((x) => x.letter === L).length + 1}`;
       const m = meas[id] || {};
@@ -576,7 +588,7 @@ export async function buildCostWorkbook(data, result, opt) {
   head(a, [['줄', 5], ['제품', 26], ['가로', 7], ['깊이', 7], ['높이', 7], ['단', 5], ['프레임', 8], ['ERP 세트', 46], ['1대 원가', 12], ['대수', 6], ['금액', 14], ['확인', 50]]);
   result.lines.forEach((l) => {
     const r = l.row;
-    a.addRow([l.line, r.product, +r.width, +r.depth, +r.height, +r.levels, r.frame, l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
+    a.addRow([l.line, r.product, ...(r.productId === 'extras' ? ['', '', '', '', ''] : [+r.width, +r.depth, +r.height, +r.levels, r.frame]), l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
     a.getRow(a.rowCount).getCell(9).numFmt = won;
     a.getRow(a.rowCount).getCell(11).numFmt = won;
     if (!l.ok) a.getRow(a.rowCount).getCell(8).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
@@ -591,7 +603,7 @@ export async function buildCostWorkbook(data, result, opt) {
   head(b, [['줄', 5], ['제품', 24], ['세트 품번', 26], ['세트 품명·규격', 44], ['세트 수(1대)', 9], ['부품 품번', 16], ['부품 품명', 34], ['규격', 22], ['소요량', 8], ['단위', 6], ['단가', 10], ['대수', 6], ['총 소요량', 10], ['금액', 12]]);
   result.lines.forEach((l) =>
     l.sets.forEach((s) =>
-      (data.bom[s.no] || []).forEach(([sub, q]) => {
+      (bomOf(data, s) || []).forEach(([sub, q]) => {
         const info = data.parts[sub] || [sub, '', 'EA', null];
         if (opt.excludeConsumables !== false && isConsumable(info[0])) return;
         const c = unitCost(data, sub);
@@ -632,7 +644,7 @@ export async function buildChecklistWorkbook(data, result, boxes, opt) {
     const own = boxes.filter((b) => b.line === l);
     const r = l.row;
     a.addRow([]);
-    const t = a.addRow([`${boxLetter(i)}  ${r.product}  ${r.width}×${r.depth}×${r.height}  ${r.levels}단  ${r.frame}  × ${r.qty}대   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
+    const t = a.addRow([`${boxLetter(i)}  ${rowLabel(r)}  × ${r.qty}   →  ${own.map((b) => `${b.id} ${b.title}`).join(' · ')}`]);
     t.font = { bold: true };
     a.mergeCells(t.number, 1, t.number, 9);
     t.getCell(1).fill = grey;

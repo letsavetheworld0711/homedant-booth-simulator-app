@@ -1601,6 +1601,19 @@ const KO = {
   "Show the products in this booth": "부스에 놓인 제품 펼치기",
   "Hide this panel": "이 패널 접기",
   "Spare parts per line": "부품별 여유분",
+  "Spares to take": "여분 (가져갈 것)",
+  "Spares go with the shipment but are not set up in the booth. They are saved with the layout and listed as spare on the issue request and checklist.": "여분은 함께 보내지만 부스에 설치하지 않는 품목이에요. 디자인과 같이 저장되고, 기타출고 요청서와 체크리스트에 여유분으로 들어가요. 저장하려면 창을 닫고 디자인을 저장하세요.",
+  "Add-a-level set": "단추가 세트",
+  "Connecting brackets": "연결브라켓",
+  "Caster set (4 casters + 4 brackets)": "바퀴 세트 (바퀴 4 + 브라켓 4)",
+  "Sets": "세트",
+  "Add": "추가",
+  "Search ERP items (name, spec, item no.)": "ERP 품목 검색 (품명, 규격, 품번)",
+  "Set": "세트",
+  "Single part": "부품",
+  "Spares saved with this layout": "이 디자인에 저장된 여분",
+  "None yet.": "아직 없어요.",
+  "Not set up in the booth. Edit in BOM, cost, issue request, CIPL (team).": "부스에 설치하지 않는 여분. 'BOM·원가·기타출고·CIPL (사내)'에서 수정",
   "Leave out packing consumables (foam, pads, tags)": "포장 소모품 제외 (발포지, 패드, 행택)",
   "Packing and measuring": "포장·측정",
   "Warehouse checklist (xlsx)": "창고 체크리스트 (xlsx)",
@@ -1757,7 +1770,7 @@ function loadLang() {
 /* ----- booth looks -----
    'plan'   - the original drawing-like view: white floor with a grid
    'carpet' - show floor: grey carpet, white walls, logo sign
-   'dark'   - dark hall floor with a blue aisle, like a convention centre
+   (the old 'dark' hall look was removed; saved layouts show as carpet)
    Colours are material colours; up-facing surfaces read about 1.46x
    brighter on screen under the scene lights.                          */
 // UI tones: panels a pale grey, the 3D view a step darker so white walls
@@ -1798,17 +1811,10 @@ const BOOTH_LOOKS = {
     aisle: null,
     sign: false,
   },
-  dark: {
-    label: 'Dark hall',
-    hint: 'Dark floor, blue aisle',
-    background: 0x3a3d43,
-    floor: 0x2a2b2e,
-    grid: false,
-    carpet: true,
-    aisle: 0x2f4d73,
-    sign: true,
-  },
 };
+
+// a saved look that no longer exists (the old dark hall) opens as the default
+const withLook = (b) => (b && b.look && !BOOTH_LOOKS[b.look] ? { ...b, look: DEFAULT_LOOK } : b);
 
 let _carpetTex = null;
 function makeCarpetTexture() {
@@ -9772,7 +9778,7 @@ function BoothSimulator() {
     reader.onload = (ev) => {
       try {
         const data = JSON.parse(ev.target.result);
-        if (data.booth) setBooth(data.booth);
+        if (data.booth) setBooth(withLook(data.booth));
         if (Array.isArray(data.products)) {
           setProducts(data.products);
           setSelectedId(null);
@@ -10002,7 +10008,7 @@ function BoothSimulator() {
       if (d.base) setBuyerBase(d.base);
       setBuyerCompare(Array.isArray(d.compare) ? d.compare : []);
     } else {
-      if (d.booth) setBooth(d.booth);
+      if (d.booth) setBooth(withLook(d.booth));
       if (Array.isArray(d.products)) setProducts(d.products.map((p) => ({ ...p })));
       setSelectedId(null);
       setLayoutName(item.name);
@@ -10113,7 +10119,7 @@ function BoothSimulator() {
     h.skip = true;
     h.lastT = 0;
     setProducts(target.products);
-    setBooth(target.booth);
+    setBooth(withLook(target.booth));
     setSelectedId((id) => (target.products.some((p) => p.instanceId === id) ? id : null));
   }, []);
 
@@ -10216,7 +10222,7 @@ function BoothSimulator() {
       shape: 'corner', openSide: 'left', hd26Detail: true,
       unit: b.unit,
       style: 'wall',
-      look: b.look || DEFAULT_LOOK,
+      look: BOOTH_LOOKS[b.look] ? b.look : DEFAULT_LOOK,
     }));
   };
 
@@ -10420,7 +10426,15 @@ function BoothSimulator() {
     >
       {erpOpen && (
         <React.Suspense fallback={null}>
-          <ErpPanel rows={erpOpen} layoutName={layoutName} tr={tr} lang={lang} onClose={() => setErpOpen(null)} />
+          <ErpPanel
+            rows={erpOpen}
+            extras={booth.extras || []}
+            setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
+            layoutName={layoutName}
+            tr={tr}
+            lang={lang}
+            onClose={() => setErpOpen(null)}
+          />
         </React.Suspense>
       )}
       {/* TOP BAR: layout on the left, the show in the middle, file
@@ -10985,7 +10999,13 @@ function BoothSimulator() {
             <ChevronRight className="w-4 h-4" />
           </button>
           {!selected ? (
-            <BoothOverview products={products} warnings={warnings} onSelect={(id) => !lockedRef.current && setSelectedId(id)} />
+            <BoothOverview
+              products={products}
+              warnings={warnings}
+              extras={booth.extras || []}
+              onExtras={() => setErpOpen(productRows())}
+              onSelect={(id) => !lockedRef.current && setSelectedId(id)}
+            />
           ) : (
             <PropertyPanel
               product={selected}
@@ -11738,7 +11758,9 @@ function BuyerPanel({ base, tpl, setBase, compare, setCompare }) {
 
 /* Right panel when nothing is selected: what is in the booth, and any
    placement reminders. Click a line to select that product.           */
-function BoothOverview({ products, warnings, onSelect }) {
+function BoothOverview({ products, warnings, extras = [], onExtras, onSelect }) {
+  // spares saved with the layout, one line per group
+  const groups = [...new Set(extras.filter((e) => +e.qty > 0).map((e) => e.group || '기타'))];
   const nWarn = Object.keys(warnings).length;
   return (
     <div className="flex-1 overflow-y-auto p-4">
@@ -11761,6 +11783,21 @@ function BoothOverview({ products, warnings, onSelect }) {
           {warnings[p.instanceId] && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-none" />}
         </button>
       ))}
+      {groups.length > 0 && (
+        <div className="mt-3">
+          <div className="text-xs font-semibold text-gray-900 mb-1">{tr('Spares to take')}</div>
+          {groups.map((g) => (
+            <button
+              key={g}
+              onClick={onExtras}
+              title={tr('Not set up in the booth. Edit in BOM, cost, issue request, CIPL (team).')}
+              className="w-full text-left text-xs px-2.5 py-2 mb-1 rounded bg-white border border-dashed border-gray-300 hover:border-gray-500 text-gray-700"
+            >
+              {g}
+            </button>
+          ))}
+        </div>
+      )}
       {nWarn > 0 && (
         <div className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-2">
           {tr('Layout Check')}: {nWarn}

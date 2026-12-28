@@ -15,6 +15,7 @@ import {
   download,
   koNote,
 } from './erpBom.js';
+import ExtrasTab, { extrasRow } from './ErpExtras.jsx';
 
 // in-house only: BOM, standard cost, packing checklist, pallet plan, issue
 // request and CIPL for the layout. The data opens with the team password and
@@ -45,6 +46,7 @@ const fillOf = (b) => `hsl(${hue(b.letter)} 55% ${b.kind === 'boards' ? 82 : 70}
 
 const TABS = [
   ['cost', 'Cost'],
+  ['extras', 'Spares to take'],
   ['check', 'Checklist'],
   ['measure', 'Packing and measuring'],
   ['plan', 'Pallet plan'],
@@ -126,7 +128,12 @@ function PalletView({ plan, tr }) {
   );
 }
 
-export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
+export default function ErpPanel({ rows: productRows, extras = [], setExtras, layoutName, tr, lang, onClose }) {
+  // the layout's shelving plus the spares saved with it, as one more line
+  const rows = useMemo(() => {
+    const x = extrasRow(extras);
+    return x ? [...productRows, x] : productRows;
+  }, [productRows, extras]);
   const [data, setData] = useState(cached);
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState('');
@@ -313,8 +320,12 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
                         <tr key={l.line} className="border-b align-top">
                           <td className="py-1.5 pr-2">{l.row.product}</td>
                           <td className="pr-2 whitespace-nowrap">
-                            {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
-                            {tr('L')}
+                            {l.row.productId === 'extras' ? '' : (
+                              <>
+                                {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
+                                {tr('L')}
+                              </>
+                            )}
                           </td>
                           <td className="pr-2">{l.row.frame}</td>
                           <td className="pr-2">
@@ -351,6 +362,8 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
                 </>
               )}
 
+              {tab === 'extras' && <ExtrasTab data={data} extras={extras} setExtras={setExtras} tr={tr} />}
+
               {tab === 'check' && rows.length > 0 && (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -375,8 +388,7 @@ export default function ErpPanel({ rows, layoutName, tr, lang, onClose }) {
                     return (
                       <div key={lineKey(l.row)} className="border rounded">
                         <div className="px-3 py-2 bg-gray-50 text-xs font-semibold border-b">
-                          {L} · {l.row.product} {l.row.width}×{l.row.depth}×{l.row.height} {l.row.levels}
-                          {tr('L')} {l.row.frame} × {l.row.qty}
+                          {L} · {l.row.productId === 'extras' ? l.row.product : <>{l.row.product} {l.row.width}×{l.row.depth}×{l.row.height} {l.row.levels}{tr('L')} {l.row.frame} × {l.row.qty}</>}
                           <span className="font-normal text-gray-500"> → {own.map((b) => `${b.id} ${b.title}`).join(' · ')}</span>
                         </div>
                         <table className="w-full text-xs">
