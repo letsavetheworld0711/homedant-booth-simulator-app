@@ -121,6 +121,11 @@ export function matchRow(row, data) {
   } else if (pid === 'hh_corner') {
     if (need(find(data, [`온라인/H하우스/행거/코너형/분리기둥/${c}`], `${W}*${W}*${H}*2S(H2)`), 1, 'set', `corner ${W}*${W}*${H}`))
       addLevels([`온라인/H하우스/행거/단추가/코너형/${c}`], `${W}*${W}*1S(H2)`, n - 2, 'add level', `corner add level ${W}*${W}`);
+  } else if (pid === 'hh_bridge') {
+    // one level between two shelves: the add-a-level pack of that size
+    c = hhCol(col);
+    need(c && find(data, [`온라인/H하우스/선반/단추가/${c}`], `${W}*${D}*1S`), 1, 'add level', `add level ${W}*${D}`);
+    notes.push('connecting brackets: ERP item not checked');
   } else if (pid === 'hh_trolley') {
     c = hhCol(col);
     need(c && find(data, [`온라인/H하우스/선반/트롤리/${c}`], `${W}*${D}*${H}*${n}S`), 1, 'set', `trolley ${W}*${D}*${H}*${n}S`);
@@ -448,6 +453,7 @@ export function koNote(s) {
   return s
     .replace(/: ERP item not found/, ': ERP 품번 없음')
     .replace(/^assumed: levels with a bar use the hanger add-a-level pack$/, '가정: 봉이 걸리는 단은 행거 단추가, 나머지는 선반 단추가')
+    .replace(/^connecting brackets: ERP item not checked$/, '연결브라켓: ERP 품목 확인 안 됨')
     .replace(/^export item H1H611 \(no online item\)$/, '수출 품번 H1H611 기준 (온라인 품번 없음)')
     .replace(/^open-base sets come as 2\.5 levels only$/, '하단오픈 세트는 2.5단 한 가지')
     .replace(/^add-ons are not in the item$/, '애드온은 품번에 없음')

@@ -45,6 +45,11 @@ const SPEEDRACK_SIZES = {
   ],
 };
 
+// board-top heights a connecting shelf can hang at: the levels of the
+// standard 1800 sets plus every slot step from the lowest level
+const BRIDGE_HEIGHTS = [
+  ...new Set([545, 967, 1389, ...Array.from({ length: 51 }, (_, i) => 123 + 33 * i).filter((h) => h <= 1800)]),
+].sort((a, b) => a - b);
 const HOMEDANT_HOUSE_SIZES = {
   width: [300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200],
   depth: [300, 400, 450, 500, 600, 700],
@@ -409,6 +414,27 @@ const PRODUCT_LIBRARY = [
     tierOptions: [3, 4],
     defaultTier: 4,
     frameColors: ['black', 'white'],
+    boardColors: ['wood', 'white'],
+    addOns: [],
+  },
+
+  {
+    // one level hung between two shelves on connecting brackets, using
+    // their posts. Width = the gap it spans, height = its board top (mm).
+    id: 'hh_bridge',
+    brand: 'HOMEDANT HOUSE',
+    category: 'Connecting Shelf',
+    name: 'House Connecting Shelf',
+    type: 'bridge',
+    defaultSize: { width: 1000, depth: 400, height: 967 },
+    sizeOptions: {
+      width: [300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200],
+      depth: [300, 400, 450, 500, 600],
+      height: BRIDGE_HEIGHTS,
+    },
+    tierOptions: [1],
+    defaultTier: 1,
+    frameColors: ['white', 'black'],
     boardColors: ['wood', 'white'],
     addOns: [],
   },
@@ -1684,6 +1710,10 @@ const KO = {
   "Hanger bars": "행거봉 수",
   "Corner join": "코너 연결",
   "House Corner Hanger": "코너 행거",
+  "House Connecting Shelf": "연결 단",
+  "Connecting Shelf": "연결 단",
+  "Board height": "단 높이",
+  "Hangs between two shelves on connecting brackets. Width = the gap it spans.": "연결브라켓으로 두 선반 사이에 거는 단입니다. 폭 = 두 선반 사이 간격.",
   "Corner Hanger": "코너 행거",
   "Extension side": "연장부 위치",
   "Sold as a set: main unit along the back wall, extension joined to its front with corner brackets.": "세트 상품: 본체는 뒷벽을 따라, 연장부는 본체 앞면에 코너연결브라켓으로 연결됩니다.",
@@ -5380,6 +5410,22 @@ function buildTable(group, p) {
   group.add(top);
 }
 
+// Connecting shelf: front and back beams hooked into the neighbouring
+// shelves' posts, with the board on them. The group spans the gap only;
+// the beams reach into the posts on both sides.
+function buildBridge(group, p) {
+  const mats = makeMaterials(p, { house: true });
+  const S = specOf(mats.frame);
+  const t = S.board || 0.009;
+  const w = p.width * MM_TO_M + 2 * (S.postT || 0),
+    d = p.depth * MM_TO_M;
+  mats.frame.userData.hh.cur = { i: 0, n: 1 };
+  addBoardWithBeams(group, w, d, p.height * MM_TO_M - t / 2, mats.board, mats.frame, {
+    thickness: t,
+    hhStyle: 'basic',
+  });
+}
+
 function buildChair(group, p) {
   const w = p.width * MM_TO_M,
     h = p.height * MM_TO_M,
@@ -5778,6 +5824,9 @@ function buildProductMeshInner(p, tpl) {
       break;
     case 'chair':
       buildChair(group, p);
+      break;
+    case 'bridge':
+      buildBridge(group, p);
       break;
     case 'catalog':
       buildCatalogStand(group, p);
@@ -8465,7 +8514,7 @@ const MESH_BOARDS = [[300,400],[500,600],[400,800]].map(([w,h]) => ({
 
 function meshBoardOptions(p, booth) {
   const tpl = PRODUCT_LIBRARY.find(t => t.id === p.productId);
-  if (!isLevelProduct(tpl) || !booth || BUYER_MODE || isRoom(booth) || booth.style === 'studio') return null;
+  if (!isLevelProduct(tpl) || tpl.type === 'bridge' || !booth || BUYER_MODE || isRoom(booth) || booth.style === 'studio') return null;
   const corner = tpl.type === 'corner';
   const depth = corner ? cornerSetOf(p).half : p.depth;
   const sides = ['left','right'].filter(side => side !== p.cornerJoin);
@@ -11149,11 +11198,16 @@ function PropertyPanel({
           onChange={(v) => update({ depth: v })}
         />
         <SizeSelect
-          label={tr('Height')}
+          label={tr(tpl.type === 'bridge' ? 'Board height' : 'Height')}
           value={product.height}
           options={sizeChoices(tpl, product).height}
           onChange={(v) => update({ height: v, tier: fitTier(tpl, { ...product, height: v }) })}
         />
+        {tpl.type === 'bridge' && (
+          <div className="text-[11px] text-gray-500 -mt-1 mb-2 leading-snug">
+            {tr('Hangs between two shelves on connecting brackets. Width = the gap it spans.')}
+          </div>
+        )}
         {tpl.tierOptions.length > 1 && (
           <Field label={tr('Tier')}>
             <select
@@ -11302,7 +11356,7 @@ function PropertyPanel({
             ))}
           </div>
         </Field>
-        {tpl.brand === 'HOMEDANT HOUSE' && tpl.type !== 'corner' && (
+        {tpl.brand === 'HOMEDANT HOUSE' && tpl.type !== 'corner' && tpl.type !== 'bridge' && (
           <Field label={tr('Shelf style (all levels)')}>
             <div className="flex gap-1.5">
               {['basic', 'basket'].map((c) => (
@@ -12168,6 +12222,16 @@ function ProductThumb({ type, tpl, product }) {
         <line x1="5" y1="9" x2="19" y2="9" />
         <line x1="5" y1="14" x2="19" y2="14" />
         {type !== 'open_base' && <line x1="5" y1="19" x2="19" y2="19" />}
+      </svg>
+    );
+  }
+  if (type === 'bridge') {
+    // two posts with one board hung between them
+    return (
+      <svg viewBox="0 0 24 24" className={common} fill="none" stroke={stroke} strokeWidth="1.4">
+        <line x1="4" y1="3" x2="4" y2="21" />
+        <line x1="20" y1="3" x2="20" y2="21" />
+        <rect x="4" y="11" width="16" height="2" />
       </svg>
     );
   }
