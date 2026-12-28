@@ -1534,6 +1534,7 @@ const KO = {
   "Side depth": "측면 깊이",
   "Too wide for this side": "선반 깊이 초과",
   "Not enough height": "장착 높이 부족",
+  "Width must match the side depth": "측면 깊이와 폭이 달라요",
   "Choose a size to attach a panel.": "규격을 선택하면 선반 옆면에 장착됩니다.",
   "Panel hidden. Choose a size that fits this shelf.": "현재 선반에 맞지 않아 숨겼습니다. 규격을 다시 선택하세요.",
   "Panel color": "메쉬보드 색상",
@@ -7812,19 +7813,20 @@ const HD26 = (() => {
       const edge=j===0||j===h/50;
       B.tube(edge?0:2.4,-rim-rise*j*50/h,0,edge?rim:wire,span,paint,'z',10);
     }
-    // The outer lip catches the top wire. The top return rests on the side rail.
-    for(const z of [-1,1]) {
-      const at=z*(w/2-75);
-      B.box(-3,drop/2-4,at,2,drop+8,18,paint);
-      B.box(-12,drop-1,at,20,2,18,paint);
-      B.box(-21,drop-5,at,2,10,18,paint);
-      B.box(0,-7,at,8,2,18,paint);
-      B.box(3,-3,at,2,8,18,paint);
-    }
     const board=B.mesh('Mesh board '+w+'x'+h);
     hd26Finish(board.material,finish);
     // Both sides of the fine wire profiles are visible through the openings.
     board.material.side=T.DoubleSide;
+    // Clear plastic brackets (product page: 메쉬보드 브래킷) clip into a slot
+    // on the side face of each post; the top wire drops into them from
+    // above, so the board hangs just inside the posts.
+    const clip=new T.MeshStandardMaterial({color:0xf2f4f5,roughness:.25,metalness:0,transparent:true,opacity:.72});
+    for(const z of [-1,1]) {
+      const c=new T.Mesh(new T.BoxGeometry(7,30,16),clip);
+      c.position.set(3.5,-6,z*(w/2-9));
+      c.castShadow=true;
+      board.add(c);
+    }
     board.scale.setScalar(MM_TO_M);
     return board;
   }
@@ -8508,6 +8510,7 @@ function hd26Mesh(p,b) {
 }
 // Optional side accessory, kept separate from addOns so the detailed shelf
 // and its manually edited counterpart always use the same panel.
+const MESH_INSET = 12; // mm from the outer side face to the board, inside the posts
 const MESH_BOARDS = [[300,400],[500,600],[400,800]].map(([w,h]) => ({
   id: w+'x'+h, label: w+' × '+h, w, h,
 }));
@@ -8524,10 +8527,15 @@ function meshBoardOptions(p, booth) {
   const offset = tpl.type === 'open_base' ? 1 : 0;
   const anchors = levels.slice(offset).reverse().map(({h,style},fromTop) => {
     const drop = specOfProduct(p) === LR_SPEC ? 94 : style === 'basket' ? 62 : 70;
-    return { fromTop, level: levels.length-offset-fromTop, top: h-drop, drop };
+    const i = levels.length-1-fromTop;
+    // board top of the level below (floor for the lowest): the board hangs
+    // inside the posts, so it has to end above it
+    const below = i > 0 ? levels[i-1].h : 0;
+    return { fromTop, level: levels.length-offset-fromTop, top: h-drop, drop, below };
   });
   const options = MESH_BOARDS.map(size => ({
-    ...size, mounts: anchors.filter(a => size.w <= depth && a.top-size.h >= 0),
+    ...size, // clipped to the posts at both ends, so its width is the side's depth
+    mounts: anchors.filter(a => size.w === depth && a.top-size.h >= a.below),
   }));
   const config = p.meshBoard;
   const size = options.find(o => o.id === config?.size);
@@ -8545,8 +8553,8 @@ function addMeshBoards(group, p, booth) {
   function attach(unit, sign, x=0, z=0, rot=0) {
     const o = hhOuterSize(unit);
     const panel = HD26.makeMeshBoard(size.w,size.h,color,mount.drop);
-    // Stay clear of intermediate rails even when a panel spans several tiers.
-    const dx = sign*(o.width/2+4)*MM_TO_M;
+    // Hung inside the side opening, just behind the posts (bracket depth).
+    const dx = sign*(o.width/2-MESH_INSET)*MM_TO_M;
     const yaw = rot*Math.PI/180;
     panel.position.set(x+dx*Math.cos(yaw),(mount.top+o.height-unit.height)*MM_TO_M,z-dx*Math.sin(yaw));
     panel.rotation.y = yaw+(sign < 0 ? Math.PI : 0);
@@ -11055,7 +11063,7 @@ function MeshBoardEditor({ product, spec, update }) {
               </g>
             </svg>
             <span className="flex-1 text-xs font-medium">{o.label} mm
-              {disabled && <span className="block text-[11px] font-normal">{tr(o.w>depth?'Too wide for this side':'Not enough height')}</span>}
+              {disabled && <span className="block text-[11px] font-normal">{tr(o.w!==depth?'Width must match the side depth':'Not enough height')}</span>}
             </span>
             {on && <Check className="w-4 h-4" />}
           </button>
