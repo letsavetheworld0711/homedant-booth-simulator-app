@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   loadErpData,
+  loadErpDataRemembered,
+  forgetErpKey,
   computeBom,
   buildIssueWorkbook,
   buildCiplWorkbook,
@@ -178,8 +180,28 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   }, [productRows, extras]);
   const [data, setData] = useState(cached);
   const [pw, setPw] = useState('');
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = useState(cached ? '' : 'unlock');
   const [err, setErr] = useState('');
+  // opened on this computer before: no password asked
+  useEffect(() => {
+    if (cached) return undefined;
+    let live = true;
+    loadErpDataRemembered()
+      .then((d) => {
+        if (d) cached = d;
+        if (live && d) setData(d);
+      })
+      .catch((ex) => live && setErr(`${tr('Could not open the cost data')}: ${ex.message}`))
+      .finally(() => live && setBusy(''));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const lockHere = async () => {
+    await forgetErpKey();
+    cached = null;
+    onClose();
+  };
   const [tab, setTab] = useState(initialTab || 'ship');
   const [shipView, setShipView] = useState('products'); // shipping list: product by product, or all parts
   // a part's booth-wide spare count over the rule; back to the rule drops it
@@ -322,14 +344,22 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
               </div>
             )}
           </div>
-          <button className="text-gray-500 hover:text-gray-900 text-sm px-2" onClick={onClose}>
-            ✕
-          </button>
+          <div className="flex items-center gap-2">
+            {data && (
+              <button className="text-xs text-gray-400 hover:text-gray-900" title={tr('Ask for the password again on this computer')} onClick={lockHere}>
+                {tr('Lock on this computer')}
+              </button>
+            )}
+            <button className="text-gray-500 hover:text-gray-900 text-sm px-2" onClick={onClose}>
+              ✕
+            </button>
+          </div>
         </div>
 
-        {!data && (
+        {!data && busy === 'unlock' && !pw && <div className="p-6 text-sm text-gray-500">{tr('Opening...')}</div>}
+        {!data && !(busy === 'unlock' && !pw) && (
           <form className="p-6 flex flex-col gap-3 max-w-sm" onSubmit={unlock}>
-            <div className="text-sm text-gray-600">{tr('Costs are company confidential. Enter the team password to open them.')}</div>
+            <div className="text-sm text-gray-600">{tr('Costs are company confidential. Enter the team password to open them.')} {tr('This computer remembers it, so you type it only once.')}</div>
             <input
               type="password"
               autoFocus
@@ -479,7 +509,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                                 )}
                               </div>
                               {!list.length && <div className="px-3 py-2 text-sm text-amber-700">{l.notes.map(note).join(' · ')}</div>}
-                              {spare && <div className="px-3 pt-2 text-xs text-gray-500">{tr('Parts with no spare yet are in All parts.')}</div>}
+                              {spare && <div className="px-3 pt-2 text-xs text-gray-500">{l.notes.filter((n) => /^spares: /.test(n)).map(note).join(' ')} {tr('Parts with no spare yet are in All parts.')}</div>}
                               {list.length > 0 && (
                                 <table className="w-full text-sm">
                                   <tbody>

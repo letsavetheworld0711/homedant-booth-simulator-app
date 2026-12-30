@@ -31,6 +31,8 @@ import {
   Footprints,
   Check,
   Pencil,
+  Pin,
+  PinOff,
   Lock,
   Unlock,
 } from 'lucide-react';
@@ -966,6 +968,26 @@ const BUYER_MODE = APP_MODE === 'buyer';
 const openApp = (mode) => {
   window.location.search = mode ? '?' + mode : '';
 };
+// '?booth&open=<id>' opens a shared layout straight away
+const OPEN_ID = APP_MODE === 'booth' && typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('open') : null;
+// the layout pinned to the start screen of this computer: { id, name, thumbnail }
+const PIN_KEY = 'hbs-pinned';
+function loadPin() {
+  try {
+    const p = JSON.parse(window.localStorage.getItem(PIN_KEY));
+    return p && p.id ? p : null;
+  } catch (e) {
+    return null;
+  }
+}
+function storePin(p) {
+  try {
+    if (p) window.localStorage.setItem(PIN_KEY, JSON.stringify({ id: p.id, name: p.name, thumbnail: p.thumbnail || null }));
+    else window.localStorage.removeItem(PIN_KEY);
+  } catch (e) {
+    /* storage unavailable or full: nothing is pinned */
+  }
+}
 const BOARD_COLORS = { wood: 0xc8a877, white: 0xffffff, black: 0x222222 };
 // The scene lights add up to about 1.46x on faces that point straight up,
 // which washed the old boards out to pale yellow. Up-facing board faces
@@ -1673,6 +1695,16 @@ const KO = {
   "Also taking": "추가로 가져갈 것",
   "All parts": "전체 부품",
   "By product": "제품별",
+  "Pinned design": "고정한 디자인",
+  "Pin to the start screen": "시작 화면에 고정",
+  "Unpin from the start screen": "시작 화면 고정 풀기",
+  "Pinned": "고정됨",
+  "Pin": "고정",
+  "Continue": "이어서 작업",
+  "Opening your pinned design…": "고정한 디자인을 여는 중…",
+  "Lock on this computer": "이 PC에서 잠그기",
+  "Ask for the password again on this computer": "이 PC에서 비밀번호를 다시 묻게 해요",
+  "This computer remembers it, so you type it only once.": "이 PC가 기억해서 한 번만 입력하면 돼요.",
   "Parts to ship": "출고 부품",
   "See and change parts to ship": "출고 부품 보기·수정",
   "See what each product is made of and all parts together, and set product and spare counts.": "제품별 구성과 전체 부품을 보고, 제품용과 여분 수량을 정해요.",
@@ -6401,6 +6433,12 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
   // in-app confirm box: { text, yes, onYes }
   const [ask, setAsk] = useState(null);
   const [notice, setNotice] = useState('');
+  const [pin, setPin] = useState(loadPin);
+  const togglePin = (it) => {
+    const next = pin && pin.id === it.id ? null : { id: it.id, name: it.name, thumbnail: it.thumbnail };
+    storePin(next);
+    setPin(next);
+  };
 
   const fail = (e) => {
     if (e.badCode) {
@@ -6539,6 +6577,7 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
       onYes: async () => {
         await run('booth_delete_item', { p_id: it.id });
         if (it.id === currentId) setCurrentId(null);
+        if (pin && pin.id === it.id) togglePin(it);
       },
     });
   const importLocal = async () => {
@@ -6752,7 +6791,7 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
                 ) : (
                   <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))' }}>
                     {shown.map((it) => (
-                      <div key={it.id} className={'rounded-lg border bg-white overflow-hidden ' + (it.id === currentId ? 'border-gray-900' : 'border-gray-200')}>
+                      <div key={it.id} className={'relative rounded-lg border bg-white overflow-hidden ' + (it.id === currentId ? 'border-gray-900' : 'border-gray-200')}>
                         <button onClick={() => open(it)} className="block w-full aspect-[16/10] bg-gray-100" title={tr('Open')}>
                           {it.thumbnail ? (
                             <img src={it.thumbnail} alt="" className="w-full h-full object-cover" />
@@ -6760,6 +6799,18 @@ function CloudLibrary({ kind, title, getCurrent, onOpen, currentId, setCurrentId
                             <Box className="w-6 h-6 mx-auto text-gray-300" />
                           )}
                         </button>
+                        {kind === 'booth' && (
+                          <button
+                            onClick={() => togglePin(it)}
+                            title={pin && pin.id === it.id ? tr('Unpin from the start screen') : tr('Pin to the start screen')}
+                            className={
+                              'absolute top-1.5 right-1.5 flex items-center gap-1 text-[11px] px-1.5 py-1 rounded shadow-sm ' +
+                              (pin && pin.id === it.id ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 hover:bg-gray-100')
+                            }
+                          >
+                            <Pin className="w-3 h-3" /> {pin && pin.id === it.id ? tr('Pinned') : tr('Pin')}
+                          </button>
+                        )}
                         <div className="p-2">
                           {editing && editing.type === 'item' && editing.id === it.id ? (
                             <InlineName
@@ -6828,6 +6879,7 @@ function StartScreen() {
       /* storage unavailable */
     }
   };
+  const [pin, setPin] = useState(loadPin);
   const cards = [
     {
       mode: 'booth',
@@ -6872,6 +6924,35 @@ function StartScreen() {
       </div>
       <img src={HOMEDANT_WORDMARK_URL} alt="HOMEDANT" className="h-7 mb-3" />
       <div className="text-sm text-gray-500 mb-10">{tr('Shelf simulator')}</div>
+      {pin && (
+        <div className="relative mb-5" style={{ width: '62.5rem', maxWidth: '92vw' }}>
+          <button
+            onClick={() => openApp('booth&open=' + encodeURIComponent(pin.id))}
+            className="w-full flex items-center gap-5 text-left bg-white border border-gray-900 rounded-xl p-4 pr-14 hover:shadow-md transition"
+          >
+            <span className="flex-none w-32 h-20 rounded-lg overflow-hidden bg-gray-100 flex items-center justify-center text-gray-400">
+              {pin.thumbnail ? <img src={pin.thumbnail} alt="" className="w-full h-full object-cover" /> : <Layers className="w-6 h-6" />}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1 text-xs text-gray-500 mb-1">
+                <Pin className="w-3 h-3" /> {tr('Pinned design')}
+              </span>
+              <span className="block text-base font-semibold truncate">{pin.name}</span>
+            </span>
+            <span className="flex-none text-sm font-medium px-4 py-2 rounded bg-gray-900 text-white">{tr('Continue')}</span>
+          </button>
+          <button
+            title={tr('Unpin from the start screen')}
+            onClick={() => {
+              storePin(null);
+              setPin(null);
+            }}
+            className="absolute top-2 right-2 p-1.5 rounded text-gray-400 hover:text-gray-900 hover:bg-gray-100"
+          >
+            <PinOff className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <div className="flex gap-5">
         {cards.map((c) => (
           <button
@@ -10127,6 +10208,8 @@ function BoothSimulator() {
       try {
         await cloud('booth_save_item', { p_code: code, p_item: { id: cloudId, data: cur.data, thumbnail: cur.thumbnail } });
         flashSaved(tr('Saved'));
+        const pinned = loadPin();
+        if (pinned && pinned.id === cloudId) storePin({ ...pinned, thumbnail: cur.thumbnail || pinned.thumbnail });
         if (BUYER_MODE) buyerLib.refresh();
         return;
       } catch (e) {
@@ -10135,6 +10218,23 @@ function BoothSimulator() {
     }
     setShowCloud(true);
   };
+  // opened from the start screen's pinned card: load that layout first
+  const [openingPin, setOpeningPin] = useState(!!OPEN_ID);
+  useEffect(() => {
+    if (!OPEN_ID) return;
+    const code = loadTeamCode();
+    (code ? cloud('booth_get_item', { p_code: code, p_id: OPEN_ID }) : Promise.resolve(null))
+      .then((full) => {
+        if (full && full.data) {
+          openWork(full);
+          setCloudId(full.id);
+          const p = loadPin();
+          if (p && p.id === full.id) storePin({ id: full.id, name: full.name, thumbnail: full.thumbnail || p.thumbnail });
+        } else setShowCloud(true); // no team code yet, or the layout is gone
+      })
+      .catch(() => setShowCloud(true)) // the library shows what went wrong
+      .finally(() => setOpeningPin(false));
+  }, []);
   // designs saved in this browser before the shared library existed
   const localImport = {
     list: savedDesigns.map((d) => ({ name: d.name, data: { booth: d.booth, products: d.products, layoutName: d.name } })),
@@ -10307,6 +10407,7 @@ function BoothSimulator() {
     setWarnings({});
     setLayoutName('layout1');
     setCurrentDesignId(null); // fresh layout — next save creates a new entry
+    setCloudId(null); // and never overwrites the shared layout that was open
     // reset booth to the default size/style but keep the current unit
     setBooth((b) => ({
       width: 6096,
@@ -11125,6 +11226,11 @@ function BoothSimulator() {
           )}
         </aside>
       </div>
+      {openingPin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ backgroundColor: 'rgba(255,255,255,0.75)' }}>
+          <div className="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg shadow px-5 py-3">{tr('Opening your pinned design…')}</div>
+        </div>
+      )}
       {showCloud && (
         <CloudLibrary
           kind="booth"

@@ -12,14 +12,63 @@ import { resolveExtra, CONNECT_BRACKETS } from './extras.js';
 const ITER = 600000;
 const DATA_URL = '/data/hd.bin';
 
+// The password is typed once per computer. What stays in this browser is not
+// the password but the key material made from it, stored as a non-extractable
+// CryptoKey (IndexedDB): the browser can use it here, no script can read it.
+const KEY_DB = 'hbs-erp';
+function keyStore(mode, work) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(KEY_DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('keys');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('keys', mode);
+      const req = work(tx.objectStore('keys'));
+      tx.oncomplete = () => {
+        db.close();
+        resolve(req.result);
+      };
+      tx.onabort = tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+}
+// null when nothing is stored or the browser has no storage (private window)
+const storedKey = () => Promise.resolve().then(() => keyStore('readonly', (s) => s.get('team'))).catch(() => null);
+const storeKey = (key) => Promise.resolve().then(() => keyStore('readwrite', (s) => s.put(key, 'team'))).catch(() => null);
+export const forgetErpKey = () => Promise.resolve().then(() => keyStore('readwrite', (s) => s.delete('team'))).catch(() => null);
+
+// opens the data with the key kept on this computer; null when there is none
+// or the password has changed since
+export async function loadErpDataRemembered() {
+  const base = await storedKey();
+  if (!base) return null;
+  try {
+    return await openErpData(base);
+  } catch (e) {
+    if (e.code !== 'password') throw e;
+    await forgetErpKey();
+    return null;
+  }
+}
+
 export async function loadErpData(password) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  const data = await openErpData(base);
+  await storeKey(base);
+  return data;
+}
+
+async function openErpData(base) {
   const res = await fetch(DATA_URL, { cache: 'no-cache' });
   if (!res.ok) throw new Error('data file missing');
   const buf = new Uint8Array(await res.arrayBuffer());
   if (String.fromCharCode(...buf.slice(0, 4)) !== 'HDB1') throw new Error('data file damaged');
   const salt = buf.slice(4, 20);
   const iv = buf.slice(20, 32);
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' },
     base,
@@ -242,24 +291,30 @@ const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
 const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
 
 // Spares for the whole booth, one pool per part (not per product), packed
-// apart in the SPARE boxes. Rule set by Dennis for NHS 2027 (2026-12-28):
-//   9T boards 2 per size; 6T boards, cabinet covers, door panels 1;
-//   perforated beams 1; posts and beams 1 per length; small parts
-//   (safety feet, brackets, bolts, hooks...) 4 per kind; the drawer unit:
-//   one drawer's parts; nothing for MAX 200, the hammer, casters (a caster
-//   set goes as a spare product) or long rods, rails and mesh boards.
-const SPARE_RULE_NOTE = 'spares: 9T boards 2, 6T boards, covers and doors 1, perforated 1, posts and beams 1, small parts 4, one drawer, none for MAX 200';
+// apart in the SPARE boxes. Rule agreed with Dennis for NHS 2027
+// (2026-12-30), by why a spare is needed:
+//   breaks easily: 9T boards 2 per size; 6T boards, covers, door panels 1;
+//     two drawers' parts for the drawer unit
+//   a product can't stand without it: posts, beams, hanger rods, rails and
+//     casters 1 per kind
+//   gets lost: small parts 10% of what the booth uses, 2 to 10 per kind
+//   none: tools, mesh boards, handle bars, MAX 200
+const SPARE_RULE_NOTE = 'spares: 9T boards 2, thin boards 1, two drawers, posts, beams, rods, rails and casters 1, small parts 10% (2 to 10), none for tools, mesh boards and MAX 200';
+const SPARE_DRAWERS = 2;
+const smallSpare = (need) => Math.min(10, Math.max(2, Math.ceil(need * 0.1 - 1e-9)));
 const SMALL = /안전좌|브라켓|볼트|너트|후크|핀|캡|클립|와셔|나사|스크류|손잡이|가드|고무/;
-function ruleSpare(info) {
+function ruleSpare(info, need) {
   const [name, , , , kg] = info;
-  if (noSpare(name) || /바퀴/.test(name)) return 0;
+  if (noSpare(name) || /바퀴브라켓/.test(name)) return 0; // brackets come with the spare caster set
+  if (/바퀴/.test(name)) return 1;
   if (/^공용\/9T\/합판/.test(name) && !/도어|커버/.test(name)) return 2;
   if (/합판/.test(name)) return 1;
   if (/타공/.test(name)) return 1;
-  if (/브라켓|클립|안전좌|볼트|너트|후크|핀\b|캡|와셔|나사|손잡이|가드/.test(name) && !/서랍장\(/.test(name)) return 4;
+  if (/브라켓|클립|안전좌|볼트|너트|후크|핀\b|캡|와셔|나사|손잡이|가드/.test(name) && !/서랍장\(/.test(name)) return smallSpare(need);
   if (/기둥|받침/.test(name)) return 1;
-  if (/메쉬보드\/|봉|레일|핸들바|서랍장\(/.test(name)) return 0;
-  return SMALL.test(name) || (kg || 0) < 0.1 ? 4 : 0;
+  if (/메쉬보드\/|핸들바|서랍장\(/.test(name)) return 0;
+  if (/봉|레일/.test(name)) return 1;
+  return SMALL.test(name) || (kg || 0) < 0.1 ? smallSpare(need) : 0;
 }
 
 // rows -> lines with sets, cost, weight and parts, plus the parts to issue.
@@ -348,7 +403,7 @@ export function computeBom(rows, data, opt = {}) {
     use.forEach((u, no) => {
       const info = info0(no);
       // a part taken off every product needs no spare unless one is typed in
-      const rule = !u.need ? 0 : u.drawer ? u.drawer : ruleSpare(info);
+      const rule = !u.need ? 0 : u.drawer ? u.drawer * SPARE_DRAWERS : ruleSpare(info, u.need);
       const n = editedCount(edits[no], rule);
       spareTable.push({ no, name: info[0], spec: info[1], for: u.letters, rule, qty: n, edited: n !== rule });
       if (!n) return;
@@ -658,7 +713,7 @@ export function koNote(s) {
     .replace(/^assumed: levels with a bar use the hanger add-a-level pack$/, '가정: 봉이 걸리는 단은 행거 단추가, 나머지는 선반 단추가')
     .replace(/^connecting brackets: ERP item not checked$/, '연결브라켓: ERP 품목 확인 안 됨')
     .replace(/^connecting brackets: corner connecting brackets, half left and half right$/, '연결브라켓: 코너연결브라켓 좌·우 반씩')
-    .replace(/^spares: .*$/, '여분 규칙: 9T 합판 2, 6T 합판·커버·도어 1, 타공 1, 기둥·받침 1, 작은 부품 4, 서랍 1칸 분, MAX 200 제외')
+    .replace(/^spares: .*$/, '여분 규칙: 9T 합판 2, 얇은 판·커버·도어 1, 서랍 2칸분, 기둥·받침·봉·레일·바퀴 1, 작은 부품은 쓰는 수의 10% (2~10개), 공구·메쉬보드·MAX 200 제외')
     .replace(/^mesh board: 4 brackets per board \(assumed\)$/, '메쉬보드: 판 1장에 브라켓 4개 (가정)')
     .replace(/^mesh board (\S+): ERP item not found$/, '메쉬보드 $1: ERP 품번 없음')
     .replace(/^export item H1H611 \(no online item\)$/, '수출 품번 H1H611 기준 (온라인 품번 없음)')
