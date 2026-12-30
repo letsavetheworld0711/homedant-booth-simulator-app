@@ -1,4 +1,6 @@
 import { resolveExtra, CONNECT_BRACKETS } from './extras.js';
+
+export { parseBom } from './extras.js';
 // ERP BOM, standard cost and issue/shipping paperwork for the in-house team.
 //
 // The cost data never sits in this public code: public/data/hd.bin holds it
@@ -131,6 +133,8 @@ export function matchRow(row, data) {
     const notes = [...new Set(all.flatMap((r) => r.notes))];
     return { items, notes, ok: items.length > 0 };
   }
+  // a box of loose parts packed apart (demo parts...)
+  if (pid === 'box') return { items: row.parts.map(([no, name, spec, q, kg]) => ({ no, name, spec, kg, per: q, role: 'part' })), notes: [], ok: row.parts.length > 0 };
   const W = +row.width, D = +row.depth, H = +row.height, n = +row.levels;
   const col = row.frame;
   const opts = parseOpts(row.options);
@@ -289,7 +293,7 @@ export const bomOf = (data, it) => (it.bom ? it.bom.map(([no, , , q]) => [no, q]
 // how a line is named on lists and boxes
 export const FRAME_KO = { white: '화이트', black: '블랙', silver: '실버' };
 export const rowName = (r) => r.label || r.product;
-export const rowLabel = (r) => (r.productId === 'extras' ? r.product : `${rowName(r)} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${FRAME_KO[r.frame] || r.frame}`);
+export const rowLabel = (r) => (r.productId === 'extras' || r.productId === 'box' ? r.product : `${rowName(r)} ${r.width}×${r.depth}×${r.height} ${r.levels}단 ${FRAME_KO[r.frame] || r.frame}`);
 const partInfo = (data, no) => data.parts[no] || [no, '', 'EA', null, 0];
 const byName = (a, b) => a.name.localeCompare(b.name, 'ko') || a.spec.localeCompare(b.spec, 'ko', { numeric: true });
 
@@ -326,33 +330,6 @@ function ruleSpare(info, need) {
 //   { no, name, spec, kg, parts: [[no, name, spec, count], ...] }
 export const productKey = (row) => [row.productId, row.width, row.depth, row.height, row.levels, row.frame].join('|');
 
-// pasted text -> that BOM. One line per part: item no., name, spec, count.
-// An optional first line gives the set: 세트, item no., name, spec, kg.
-// Columns are split by tabs or |. Throws with the line number on a bad line.
-export function parseBom(text) {
-  const out = { no: '', name: '', spec: '', kg: 0, parts: [] };
-  const bad = (i) => {
-    const e = new Error(`line ${i + 1}`);
-    e.line = i + 1;
-    return e;
-  };
-  String(text || '').split(/\r?\n/).forEach((raw, i) => {
-    if (!raw.trim() || /^\s*```/.test(raw)) return;
-    const c = raw.split(/\t|\|/).map((s) => s.trim());
-    if (/^(세트|set)$/i.test(c[0])) {
-      Object.assign(out, { no: c[1] || '', name: c[2] || '', spec: c[3] || '', kg: Math.max(0, parseFloat(c[4]) || 0) });
-      return;
-    }
-    if (/^(품번|item)/i.test(c[0])) return; // a heading row
-    const q = Number(c[3]);
-    if (c.length < 4 || !/^[0-9A-Z][0-9A-Z-]{5,}$/i.test(c[0]) || !c[1] || !(q > 0)) throw bad(i);
-    const same = out.parts.find((p) => p[0] === c[0]);
-    if (same) same[3] += q;
-    else out.parts.push([c[0], c[1], c[2], q]);
-  });
-  if (!out.parts.length) throw bad(0);
-  return out;
-}
 function customMatch(b) {
   return { items: [{ no: b.no, name: b.name, spec: b.spec, per: 1, role: 'set', bom: b.parts }], notes: [`pasted ERP BOM ${b.no}`.trim()], ok: true, kg: b.kg };
 }
@@ -384,7 +361,7 @@ export function computeBom(rows, data, opt = {}) {
       m = customMatch(own1);
       own1.parts.forEach(([no, name, spec]) => !data.parts[no] && named.set(no, [name, spec || '', 'EA', null, 0]));
     }
-    m.items.forEach((it) => it.role === 'part' && !data.parts[it.no] && it.name && named.set(it.no, [it.name, it.spec || '', 'EA', null, 0]));
+    m.items.forEach((it) => it.role === 'part' && !data.parts[it.no] && it.name && named.set(it.no, [it.name, it.spec || '', 'EA', null, it.kg || 0]));
     let unit = 0;
     let weight = 0;
     const own = new Map(); // this line's parts for one unit
@@ -428,7 +405,7 @@ export function computeBom(rows, data, opt = {}) {
     // what the booth uses, part by part, and which products use it
     const use = new Map();
     lines.forEach((l) => {
-      if (l.row.productId === 'extras' || /^lr_/.test(l.row.productId)) return;
+      if (l.row.productId === 'extras' || l.row.productId === 'box' || /^lr_/.test(l.row.productId)) return;
       const drawers = +(parseOpts(l.row.options).drawers || 3);
       l.view.forEach((p) => {
         const u = use.get(p.no) || { need: 0, letters: [], drawer: 0 };
@@ -572,6 +549,13 @@ export function packingItems(result, meas = {}) {
       const spare = r.productId === 'extras';
       items.push({ id, letter: L, line: l, kind, title: spare ? `SPARE ${title}` : title, label, contents, est, l: pick('l'), w: pick('w'), h: pick('h'), kg: pick('kg'), measured: +m.kg > 0, fragile: kind === 'drawer', spare });
     };
+    // loose parts named to go together: one box, boards included
+    if (r.productId === 'box') {
+      const len = Math.max(30, ...l.parts.map((p) => (isBoard(p) ? Math.max(boardDims(p).l, boardDims(p).w) : partLen(p)))) / 10 + 5;
+      const wide = l.parts.some(isBoard) ? Math.max(...l.parts.filter(isBoard).map((p) => Math.min(boardDims(p).l, boardDims(p).w))) / 10 + 3 : 25;
+      add('steel', { l: Math.round(len), w: Math.round(wide), h: 12, kg: r1(l.parts.reduce((t, p) => t + partKg(p) * p.qty, 0)) }, r.product, l.parts.map((p) => p.no));
+      return;
+    }
     const steel = l.parts.filter((p) => !p.fragile && !isBoard(p));
     const boards = l.parts.filter((p) => !p.fragile && isBoard(p));
     const drawer = l.parts.filter((p) => p.fragile);
@@ -896,7 +880,7 @@ export async function buildCostWorkbook(data, result, opt) {
   head(a, [['줄', 5], ['제품', 26], ['가로', 7], ['깊이', 7], ['높이', 7], ['단', 5], ['프레임', 8], ['ERP 세트', 46], ['1대 원가', 12], ['대수', 6], ['금액', 14], ['확인', 50]]);
   result.lines.forEach((l) => {
     const r = l.row;
-    a.addRow([l.line, rowName(r), ...(r.productId === 'extras' ? ['', '', '', '', ''] : [+r.width, +r.depth, +r.height, +r.levels, FRAME_KO[r.frame] || r.frame]), l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
+    a.addRow([l.line, rowName(r), ...(r.productId === 'extras' || r.productId === 'box' ? ['', '', '', '', ''] : [+r.width, +r.depth, +r.height, +r.levels, FRAME_KO[r.frame] || r.frame]), l.sets.map((s) => `${s.no} x${s.per}`).join(' + '), l.unit, r.qty, l.amount, l.notes.map(koNote).join(' / ')]);
     a.getRow(a.rowCount).getCell(9).numFmt = won;
     a.getRow(a.rowCount).getCell(11).numFmt = won;
     if (!l.ok) a.getRow(a.rowCount).getCell(8).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };

@@ -3,7 +3,7 @@ import ExtrasEditor from './ExtrasEditor.jsx';
 import { newExtraId, resolveExtra, extraLabel } from './extras.js';
 import { koNote } from './erpBom.js';
 
-export { extrasRow } from './extras.js';
+export { extrasRow, boxRows } from './extras.js';
 
 // ERP panel tab: the spares saved with the layout, what ERP items they
 // become, and a search to add any other ERP set or part.

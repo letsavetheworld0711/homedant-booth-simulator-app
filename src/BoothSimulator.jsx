@@ -1695,6 +1695,8 @@ const KO = {
   "Also taking": "추가로 가져갈 것",
   "All parts": "전체 부품",
   "By product": "제품별",
+  "Demo box": "시연용 박스",
+  "Box | name, then its parts: item no. | name | spec | count": "박스 | 이름, 그 아래에 품번 | 품명 | 규격 | 수량",
   "Paste its ERP BOM": "ERP BOM 붙여넣기",
   "Item no. | name | spec | count, one part per line": "품번 | 품명 | 규격 | 수량, 한 줄에 부품 하나",
   "Could not read this line": "이 줄을 읽지 못했어요",

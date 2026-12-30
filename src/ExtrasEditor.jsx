@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { EXTRA_WIDTHS, EXTRA_DEPTHS, extraLabel, extraParts, newExtraId } from './extras.js';
+import { EXTRA_WIDTHS, EXTRA_DEPTHS, extraLabel, extraParts, newExtraId, parseBoxes } from './extras.js';
 
 // List of spares saved with the layout, with a small form to add an
 // add-a-level set or a caster set. Works without the ERP data.
@@ -9,8 +9,21 @@ export default function ExtrasEditor({ extras = [], setExtras, tr, compact = fal
   const [kind, setKind] = useState('add_level');
   const [lv, setLv] = useState({ w: 900, d: 400, color: 'white', brackets: 4 });
   const [size, setSize] = useState(2);
+  const [text, setText] = useState('');
+  const [err, setErr] = useState('');
   const save = (list) => setExtras && setExtras(list);
   const add = () => {
+    if (kind === 'box') {
+      try {
+        save([...extras, ...parseBoxes(text).map((b) => ({ id: newExtraId(), qty: 1, kind, ...b }))]);
+        setText('');
+        setErr('');
+        setOpen(false);
+      } catch (ex) {
+        setErr(`${tr('Could not read this line')}: ${ex.line || 1}`);
+      }
+      return;
+    }
     const e = kind === 'add_level' ? { kind, ...lv, brackets: +lv.brackets || 0 } : { kind, size };
     save([...extras, { id: newExtraId(), qty: 1, ...e }]);
     setOpen(false);
@@ -57,13 +70,19 @@ export default function ExtrasEditor({ extras = [], setExtras, tr, compact = fal
       {open && (
         <div className={`rounded border border-gray-300 bg-white p-2 flex flex-col gap-2 ${compact ? '' : 'max-w-md'}`}>
           <div className="flex gap-1">
-            {[['add_level', 'Add-a-level set'], ['casters', 'Caster set']].map(([k, label]) => (
+            {[['add_level', 'Add-a-level set'], ['casters', 'Caster set'], ['box', 'Demo box']].map(([k, label]) => (
               <button key={k} onClick={() => setKind(k)} className={`flex-1 py-1 rounded border ${kind === k ? 'bg-gray-900 text-white border-gray-900' : 'border-gray-300'}`}>
                 {tr(label)}
               </button>
             ))}
           </div>
-          {kind === 'add_level' ? (
+          {kind === 'box' && (
+            <>
+              <textarea rows={6} className="border border-gray-300 rounded px-1.5 py-1 text-xs font-mono" placeholder={tr('Box | name, then its parts: item no. | name | spec | count')} value={text} onChange={(e) => { setText(e.target.value); setErr(''); }} />
+              {err && <div className="text-red-600">{err}</div>}
+            </>
+          )}
+          {kind === 'box' ? null : kind === 'add_level' ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <select className={sel} value={lv.w} onChange={(e) => setLv({ ...lv, w: +e.target.value })}>
                 {EXTRA_WIDTHS.map((v) => <option key={v}>{v}</option>)}

@@ -23,7 +23,7 @@ import {
   rowName,
   FRAME_KO,
 } from './erpBom.js';
-import ExtrasTab, { extrasRow } from './ErpExtras.jsx';
+import ExtrasTab, { extrasRow, boxRows } from './ErpExtras.jsx';
 import { extraLabel, extraParts } from './extras.js';
 
 // in-house only: BOM, standard cost, packing checklist, pallet plan, issue
@@ -224,7 +224,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   // the layout's shelving plus the spares saved with it, as one more line
   const rows = useMemo(() => {
     const x = extrasRow(extras);
-    return x ? [...productRows, x] : productRows;
+    return [...productRows, ...boxRows(extras), ...(x ? [x] : [])];
   }, [productRows, extras]);
   const [data, setData] = useState(cached);
   const [pw, setPw] = useState('');
@@ -455,7 +455,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                       </thead>
                       <tbody>
                         {result.lines
-                          .filter((l) => l.row.productId !== 'extras')
+                          .filter((l) => l.row.productId !== 'extras' && l.row.productId !== 'box')
                           .map((l) => {
                             const mesh = (/meshBoard=(\d+)x(\d+)/.exec(l.row.options || '') || []).slice(1);
                             return (
@@ -533,7 +533,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                               <div className={`px-3 py-2 border-b text-sm flex items-center gap-2 ${spare ? 'bg-amber-50' : 'bg-gray-50'}`}>
                                 <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1 rounded text-white text-xs font-semibold ${spare ? 'bg-amber-600' : 'bg-gray-900'}`}>{l.letter}</span>
                                 <span className="font-semibold">{spare ? tr('Spares') : rowName(l.row)}</span>
-                                {!spare && (
+                                {!spare && l.row.productId !== 'box' && (
                                   <span className="text-gray-500">
                                     {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
                                     {tr('L')}
@@ -704,7 +704,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                             <span className="font-medium">{rowName(l.row)}</span>
                           </td>
                           <td className="py-2.5 pr-3 whitespace-nowrap">
-                            {l.row.productId === 'extras' ? '' : (
+                            {l.row.productId === 'extras' || l.row.productId === 'box' ? '' : (
                               <>
                                 {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
                                 {tr('L')}
@@ -777,7 +777,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                       <div key={lineKey(l.row)} className="border rounded">
                         <div className="px-3 py-2.5 bg-gray-50 text-sm font-semibold border-b flex flex-wrap items-center gap-y-1">
                           <span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded bg-gray-900 text-white text-xs">{L}</span>
-                          {l.row.productId === 'extras' ? l.row.product : <>{rowName(l.row)} {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}{tr('L')} · {FRAME_KO[l.row.frame] || l.row.frame} × {l.row.qty}</>}
+                          {l.row.productId === 'extras' || l.row.productId === 'box' ? l.row.product : <>{rowName(l.row)} {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}{tr('L')} · {FRAME_KO[l.row.frame] || l.row.frame} × {l.row.qty}</>}
                           <span className="ml-2 font-normal text-gray-500">→ {own.map((b) => `${b.id} ${b.title}`).join(' · ')}</span>
                         </div>
                         <table className="w-full text-sm">
