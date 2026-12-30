@@ -3,6 +3,8 @@ import {
   loadErpData,
   loadErpDataRemembered,
   forgetErpKey,
+  parseBom,
+  productKey,
   computeBom,
   buildIssueWorkbook,
   buildCiplWorkbook,
@@ -68,6 +70,52 @@ const TABS = [
   ['plan', 'Pallet plan'],
   ['docs', 'Documents'],
 ];
+
+// paste a product's ERP BOM when the data file has no item for it
+function PasteBom({ tr, onSave }) {
+  const [text, setText] = useState(null);
+  const [err, setErr] = useState('');
+  if (text === null)
+    return (
+      <button className="mx-3 mb-3 border rounded px-3 py-1.5 text-sm" onClick={() => setText('')}>
+        {tr('Paste its ERP BOM')}
+      </button>
+    );
+  return (
+    <div className="px-3 pb-3 flex flex-col gap-2">
+      <textarea
+        autoFocus
+        rows={6}
+        className="border rounded px-2 py-1.5 text-xs font-mono"
+        placeholder={tr('Item no. | name | spec | count, one part per line')}
+        value={text}
+        onChange={(ev) => {
+          setText(ev.target.value);
+          setErr('');
+        }}
+      />
+      {err && <div className="text-sm text-red-600">{err}</div>}
+      <div className="flex gap-2">
+        <button
+          className="bg-gray-900 text-white rounded px-3 py-1.5 text-sm disabled:opacity-50"
+          disabled={!text.trim()}
+          onClick={() => {
+            try {
+              onSave(parseBom(text));
+            } catch (ex) {
+              setErr(`${tr('Could not read this line')}: ${ex.line || 1}`);
+            }
+          }}
+        >
+          {tr('Add BOM')}
+        </button>
+        <button className="border rounded px-3 py-1.5 text-sm" onClick={() => setText(null)}>
+          {tr('Cancel')}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // a count that can be typed over: blank while typing is fine, leaving it
 // blank goes back to the starting count
@@ -172,7 +220,7 @@ function PalletView({ plan, tr }) {
   );
 }
 
-export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, needEdits = {}, setNeedEdits, layoutName, initialTab, tr, lang, onClose }) {
+export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, needEdits = {}, setNeedEdits, customBoms = {}, setCustomBoms, layoutName, initialTab, tr, lang, onClose }) {
   // the layout's shelving plus the spares saved with it, as one more line
   const rows = useMemo(() => {
     const x = extrasRow(extras);
@@ -229,7 +277,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   };
   const note = (s) => (lang === 'ko' ? koNote(s) : s);
 
-  const result = useMemo(() => (data ? computeBom(rows, data, { ...pack, spareEdits, needEdits }) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables, spareEdits, needEdits]);
+  const result = useMemo(() => (data ? computeBom(rows, data, { ...pack, spareEdits, needEdits, customBoms }) : null), [customBoms, data, rows, pack.spares, pack.spareMode, pack.excludeConsumables, spareEdits, needEdits]);
   const items = useMemo(() => (result ? packingItems(result, pack.meas) : []), [result, pack.meas]);
   const plan = useMemo(() => planPallet(items, pack.plan || {}), [items, pack.plan]);
   const totals = packingTotals(items, pack.pallet);
@@ -509,6 +557,22 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                                 )}
                               </div>
                               {!list.length && <div className="px-3 py-2 text-sm text-amber-700">{l.notes.map(note).join(' · ')}</div>}
+                              {!list.length && !spare && setCustomBoms && <PasteBom tr={tr} onSave={(b) => setCustomBoms({ ...customBoms, [productKey(l.row)]: b })} />}
+                              {l.custom && (
+                                <div className="px-3 pt-2 text-xs text-gray-500 flex items-center gap-2">
+                                  <span>{l.notes.map(note).join(' · ')}</span>
+                                  <button
+                                    className="underline"
+                                    onClick={() => {
+                                      const next = { ...customBoms };
+                                      delete next[productKey(l.row)];
+                                      setCustomBoms(next);
+                                    }}
+                                  >
+                                    {tr('Remove')}
+                                  </button>
+                                </div>
+                              )}
                               {spare && <div className="px-3 pt-2 text-xs text-gray-500">{l.notes.filter((n) => /^spares: /.test(n)).map(note).join(' ')} {tr('Parts with no spare yet are in All parts.')}</div>}
                               {list.length > 0 && (
                                 <table className="w-full text-sm">

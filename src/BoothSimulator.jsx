@@ -1662,7 +1662,7 @@ const KO = {
   "Opens with the team password": "팀 비밀번호로 열려요 (한 번만)",
   "Spare parts (rule, change any count)": "여분 부품 (규칙으로 채움, 숫자 바꿀 수 있어요)",
   "Back to the rule": "규칙으로 되돌리기",
-  "Boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200. Changed counts are saved with the design.": "규칙: 합판 2, 커버·도어 1, 타공 1, 기둥·받침 2, 작은 부품 2, 서랍 1칸 분, MAX 200 없음. 바꾼 숫자는 노란색으로 보이고 디자인과 같이 저장돼요.",
+  "9T boards 2, thin boards 1, two drawers, posts, beams, rods, rails and casters 1, small parts 10% of use (2 to 10), none for tools, mesh boards and MAX 200. Changed counts are saved with the layout.": "9T 합판 2, 얇은 판·커버·도어 1, 서랍 2칸분, 기둥·받침·봉·레일·바퀴 1, 작은 부품은 쓰는 수의 10% (2~10개), 공구·메쉬보드·MAX 200 제외. 바꾼 수량은 디자인과 같이 저장돼요.",
   "Used by": "어느 제품용",
   "Rule": "규칙",
   "Booth-wide by rule, in SPARE boxes": "부스 전체 규칙 (SPARE 박스 따로)",
@@ -1695,6 +1695,10 @@ const KO = {
   "Also taking": "추가로 가져갈 것",
   "All parts": "전체 부품",
   "By product": "제품별",
+  "Paste its ERP BOM": "ERP BOM 붙여넣기",
+  "Item no. | name | spec | count, one part per line": "품번 | 품명 | 규격 | 수량, 한 줄에 부품 하나",
+  "Could not read this line": "이 줄을 읽지 못했어요",
+  "Add BOM": "BOM 넣기",
   "Pinned design": "고정한 디자인",
   "Pin to the start screen": "시작 화면에 고정",
   "Unpin from the start screen": "시작 화면 고정 풀기",
@@ -10629,6 +10633,8 @@ function BoothSimulator() {
             setSpareEdits={(spareEdits) => setBooth((b) => ({ ...b, spareEdits }))}
             needEdits={booth.needEdits || {}}
             setNeedEdits={(needEdits) => setBooth((b) => ({ ...b, needEdits }))}
+            customBoms={booth.customBoms || {}}
+            setCustomBoms={(customBoms) => setBooth((b) => ({ ...b, customBoms }))}
             layoutName={layoutName}
             tr={tr}
             lang={lang}

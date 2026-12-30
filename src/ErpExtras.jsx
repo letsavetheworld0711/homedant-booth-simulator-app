@@ -32,7 +32,7 @@ export default function ExtrasTab({ data, extras = [], setExtras, tr, table, spa
               <button className="border rounded px-2 py-0.5" onClick={() => setSpareEdits && setSpareEdits({})}>{tr('Back to the rule')}</button>
             )}
           </div>
-          <div className="text-gray-500 mb-2">{tr('Boards 2, covers and doors 1, perforated 1, posts and beams 2, small parts 2, one drawer, none for MAX 200. Changed counts are saved with the design.')}</div>
+          <div className="text-gray-500 mb-2">{tr('9T boards 2, thin boards 1, two drawers, posts, beams, rods, rails and casters 1, small parts 10% of use (2 to 10), none for tools, mesh boards and MAX 200. Changed counts are saved with the layout.')}</div>
           <table className="w-full">
             <thead className="text-gray-500 text-left border-b">
               <tr>

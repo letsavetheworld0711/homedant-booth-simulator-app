@@ -218,9 +218,12 @@ export function matchRow(row, data) {
       if (n !== 3) notes.push('open-base sets come as 2.5 levels only');
     }
   } else if (pid === 'lr_shelf') {
-    const names = { white: ['온라인/경량랙/선반/MAX200/W'], silver: ['온라인/아연도금랙/선반/MAX실버/N'] }[col];
+    // black has a US export item only; found here once the data file holds it
+    const names = { white: ['온라인/경량랙/선반/MAX200/W'], silver: ['온라인/아연도금랙/선반/MAX실버/N'], black: ['수출(온라인/미국)/경량랙/선반/분리기둥/MAX200/B'] }[col];
     if (!names) return { items, notes: [`MAX 200 ${col}: no online item (online is white and silver)`], ok: false };
-    need(find(data, names, `${W}*${D}*${H}*${n}S`), 1, 'set', `MAX 200 ${W}*${D}*${H}*${n}S`);
+    const hit = find(data, names, `${W}*${D}*${H}*${n}S`);
+    if (!hit && col === 'black') return { items, notes: ['MAX 200 black: not in the app data, paste its ERP BOM'], ok: false };
+    need(hit, 1, 'set', `MAX 200 ${W}*${D}*${H}*${n}S`);
   } else {
     return { items, notes: ['no matching rule (no online item)'], ok: false };
   }
@@ -282,7 +285,7 @@ export const isConsumable = (name) => /^\[소모품\]/.test(name || '');
 // spare parts go with every part line, but not with the tool
 const noSpare = (name) => /망치/.test(name || '');
 // what one item is made of: a set's BOM, or a single part itself
-export const bomOf = (data, it) => (it.role === 'part' ? [[it.no, 1]] : data.bom[it.no]);
+export const bomOf = (data, it) => (it.bom ? it.bom.map(([no, , , q]) => [no, q]) : it.role === 'part' ? [[it.no, 1]] : data.bom[it.no]);
 // how a line is named on lists and boxes
 export const FRAME_KO = { white: '화이트', black: '블랙', silver: '실버' };
 export const rowName = (r) => r.label || r.product;
@@ -317,6 +320,43 @@ function ruleSpare(info, need) {
   return SMALL.test(name) || (kg || 0) < 0.1 ? smallSpare(need) : 0;
 }
 
+// A product the data file has no item for can carry its own ERP BOM, pasted
+// in by the team. It is saved with the layout (booth.customBoms), never in
+// this public code. One piece of the product:
+//   { no, name, spec, kg, parts: [[no, name, spec, count], ...] }
+export const productKey = (row) => [row.productId, row.width, row.depth, row.height, row.levels, row.frame].join('|');
+
+// pasted text -> that BOM. One line per part: item no., name, spec, count.
+// An optional first line gives the set: 세트, item no., name, spec, kg.
+// Columns are split by tabs or |. Throws with the line number on a bad line.
+export function parseBom(text) {
+  const out = { no: '', name: '', spec: '', kg: 0, parts: [] };
+  const bad = (i) => {
+    const e = new Error(`line ${i + 1}`);
+    e.line = i + 1;
+    return e;
+  };
+  String(text || '').split(/\r?\n/).forEach((raw, i) => {
+    if (!raw.trim() || /^\s*```/.test(raw)) return;
+    const c = raw.split(/\t|\|/).map((s) => s.trim());
+    if (/^(세트|set)$/i.test(c[0])) {
+      Object.assign(out, { no: c[1] || '', name: c[2] || '', spec: c[3] || '', kg: Math.max(0, parseFloat(c[4]) || 0) });
+      return;
+    }
+    if (/^(품번|item)/i.test(c[0])) return; // a heading row
+    const q = Number(c[3]);
+    if (c.length < 4 || !/^[0-9A-Z][0-9A-Z-]{5,}$/i.test(c[0]) || !c[1] || !(q > 0)) throw bad(i);
+    const same = out.parts.find((p) => p[0] === c[0]);
+    if (same) same[3] += q;
+    else out.parts.push([c[0], c[1], c[2], q]);
+  });
+  if (!out.parts.length) throw bad(0);
+  return out;
+}
+function customMatch(b) {
+  return { items: [{ no: b.no, name: b.name, spec: b.spec, per: 1, role: 'set', bom: b.parts }], notes: [`pasted ERP BOM ${b.no}`.trim()], ok: true, kg: b.kg };
+}
+
 // rows -> lines with sets, cost, weight and parts, plus the parts to issue.
 // opt.excludeConsumables leaves packing consumables out of parts and cost.
 // opt.spareMode 'rule' (default): booth-wide spares by the rule above, in a
@@ -338,7 +378,12 @@ export function computeBom(rows, data, opt = {}) {
   const info0 = (no) => data.parts[no] || named.get(no) || partInfo(data, no);
   const named = new Map();
   rows.forEach((row, i) => {
-    const m = matchRow(row, data);
+    let m = matchRow(row, data);
+    const own1 = m.ok || row.productId === 'extras' ? null : (opt.customBoms || {})[productKey(row)];
+    if (own1) {
+      m = customMatch(own1);
+      own1.parts.forEach(([no, name, spec]) => !data.parts[no] && named.set(no, [name, spec || '', 'EA', null, 0]));
+    }
     m.items.forEach((it) => it.role === 'part' && !data.parts[it.no] && it.name && named.set(it.no, [it.name, it.spec || '', 'EA', null, 0]));
     let unit = 0;
     let weight = 0;
@@ -360,6 +405,7 @@ export function computeBom(rows, data, opt = {}) {
       return { ...it, cost: bomOf(data, it) ? Math.round(cost) : null };
     });
     unit = Math.round(unit);
+    if (m.kg) weight = m.kg;
     total += unit * row.qty;
     const lineParts = [...own.entries()]
       .map(([no, q]) => {
@@ -372,7 +418,7 @@ export function computeBom(rows, data, opt = {}) {
         return { no, name: info[0], spec: info[1], unit: info[2], base, need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
       })
       .sort(byName);
-    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, view: row.productId === 'extras' ? [] : lineParts, parts: lineParts.filter((p) => p.qty > 0) });
+    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, setKg: m.kg || 0, custom: !!own1, unit, amount: unit * row.qty, weight, view: row.productId === 'extras' ? [] : lineParts, parts: lineParts.filter((p) => p.qty > 0) });
   });
   // box letters: products A, B, C...; the spares S
   let k = 0;
@@ -530,7 +576,8 @@ export function packingItems(result, meas = {}) {
     const boards = l.parts.filter((p) => !p.fragile && isBoard(p));
     const drawer = l.parts.filter((p) => p.fragile);
     // steel and small parts
-    const sKg = steel.reduce((s, p) => s + partKg(p) * p.qty, 0);
+    // a pasted BOM has the set's weight, not each part's
+    const sKg = l.setKg ? l.setKg * r.qty : steel.reduce((s, p) => s + partKg(p) * p.qty, 0);
     if (steel.length) {
       const n = Math.max(1, Math.ceil(sKg / STEEL_BOX_KG));
       const len = Math.max(60, ...steel.map(partLen)) / 10 + 5;
@@ -723,6 +770,8 @@ export function koNote(s) {
     .replace(/^1 level: no online set \(sets start at 2 levels\)$/, '1단: 온라인 세트 없음 (2단부터)')
     .replace(/^(\d)-drawer unit: no ERP item$/, '$1단 서랍장: ERP 품번 없음')
     .replace(/^frame (\w+): no (.+) item$/, '프레임 $1: $2 품번 없음')
+    .replace(/^MAX 200 black: not in the app data.*$/, '경량랙 블랙은 앱 자료에 없어요. ERP BOM을 붙여넣으면 들어가요')
+    .replace(/^pasted ERP BOM ?(.*)$/, '붙여넣은 ERP BOM $1')
     .replace(/^MAX 200 (\w+): no online item.*$/, (m, c) => `MAX 200 ${FRAME_KO[c] || c}: 온라인 품번 없음 (화이트·실버만)`);
 }
 
@@ -863,7 +912,8 @@ export async function buildCostWorkbook(data, result, opt) {
   result.lines.forEach((l) =>
     l.sets.forEach((s) =>
       (bomOf(data, s) || []).forEach(([sub, q]) => {
-        const info = data.parts[sub] || [sub, '', 'EA', null];
+        const own1 = (s.bom || []).find((p) => p[0] === sub);
+        const info = data.parts[sub] || [own1 ? own1[1] : sub, own1 ? own1[2] : '', 'EA', null];
         if (opt.excludeConsumables !== false && isConsumable(info[0])) return;
         const c = unitCost(data, sub);
         b.addRow([l.line, rowName(l.row), s.no, `${s.name} ${s.spec}`, s.per, sub, info[0], info[1], q, info[2], c, l.row.qty, q * s.per * l.row.qty, c === null ? null : c * q * s.per * l.row.qty]);
