@@ -1672,6 +1672,16 @@ const KO = {
   "Products to ship": "보내는 제품",
   "Also taking": "추가로 가져갈 것",
   "All parts": "전체 부품",
+  "By product": "제품별",
+  "Parts to ship": "출고 부품",
+  "See and change parts to ship": "출고 부품 보기·수정",
+  "See what each product is made of and all parts together, and set product and spare counts.": "제품별 구성과 전체 부품을 보고, 제품용과 여분 수량을 정해요.",
+  "Back to ERP": "원래대로",
+  "Product counts back to ERP": "제품용 수량 원래대로",
+  "Put every product count back to the ERP count?": "제품용 수량을 모두 ERP 수량으로 되돌릴까요?",
+  "Parts with no spare yet are in All parts.": "아직 여분이 0개인 부품은 '전체 부품'에서 넣어요.",
+  "Change any count here. A product count is for the whole booth: the first products (A, B, C...) keep theirs, the rest go to 0. Changes are saved with the design.": "제품용과 여분 모두 여기서 바꿀 수 있어요. 제품용을 줄이면 앞 제품(A, B, C…)부터 남기고 나머지는 0이 돼요. 바꾼 줄은 노란색이고, 디자인을 저장할 때 같이 저장돼요.",
+  "What each product is made of. Change a count and the lists, boxes and files follow. Changes are saved with the design.": "제품마다 들어가는 부품이에요. 숫자를 바꾸면 목록, 박스, 엑셀에 모두 반영되고, 디자인을 저장할 때 같이 저장돼요.",
   "For products": "제품용",
   "Total": "합계",
   "Spare counts follow the rule; change any count here. Changes are saved with the design.": "여분 수량은 규칙으로 채워져요. 여기서 숫자를 바꾸면 노란색으로 표시되고 디자인과 같이 저장돼요.",
@@ -10516,6 +10526,8 @@ function BoothSimulator() {
             initialTab={erpTab}
             spareEdits={booth.spareEdits || {}}
             setSpareEdits={(spareEdits) => setBooth((b) => ({ ...b, spareEdits }))}
+            needEdits={booth.needEdits || {}}
+            setNeedEdits={(needEdits) => setBooth((b) => ({ ...b, needEdits }))}
             layoutName={layoutName}
             tr={tr}
             lang={lang}
@@ -11092,9 +11104,9 @@ function BoothSimulator() {
               warnings={warnings}
               extras={booth.extras || []}
               setExtras={(extras) => setBooth((b) => ({ ...b, extras }))}
-              editedSpares={Object.keys(booth.spareEdits || {}).length}
+              editedSpares={Object.keys(booth.spareEdits || {}).length + new Set(Object.values(booth.needEdits || {}).flatMap((e) => Object.keys(e))).size}
               onSpareParts={() => {
-                setErpTab('extras');
+                setErpTab('ship');
                 setErpOpen(productRows(true));
               }}
               onSelect={(id) => !lockedRef.current && setSelectedId(id)}
@@ -11885,11 +11897,16 @@ function BoothOverview({ products, warnings, marks = new Map(), extras = [], set
         <div className="text-sm font-semibold text-gray-900 mb-1">{tr('Spare products')}</div>
         <div className="text-xs text-gray-500 mb-2">{tr('Shipped with the booth but not set up. Saved with the design and listed as spare on the issue request.')}</div>
         <ExtrasEditor extras={extras} setExtras={setExtras} tr={tr} compact />
+      </div>
+      {/* what ships: each product's parts, all parts and the spares */}
+      <div className="mt-4">
+        <div className="text-sm font-semibold text-gray-900 mb-1">{tr('Parts to ship')}</div>
+        <div className="text-xs text-gray-500 mb-2">{tr('See what each product is made of and all parts together, and set product and spare counts.')}</div>
         <button
           onClick={onSpareParts}
-          className="w-full mt-2 text-left text-xs px-2.5 py-2 rounded bg-white border border-gray-200 hover:border-gray-400 text-gray-700"
+          className="w-full text-left text-xs px-2.5 py-2 rounded bg-white border border-gray-200 hover:border-gray-400 text-gray-700"
         >
-          {tr('Spare parts per part (rule + edit)')}
+          {tr('See and change parts to ship')}
           {editedSpares > 0 && <span className="ml-1 text-amber-700">· {editedSpares}{tr(' changed')}</span>}
           <span className="block text-[11px] text-gray-400">{tr('Opens with the team password')}</span>
         </button>

@@ -266,10 +266,14 @@ function ruleSpare(info) {
 // opt.excludeConsumables leaves packing consumables out of parts and cost.
 // opt.spareMode 'rule' (default): booth-wide spares by the rule above, in a
 // separate SPARE line; 'line': opt.spares extra pieces on every part line.
+// opt.needEdits { lineKey: { itemNo: count } }: product counts set by hand
+// (two hammers for the whole booth...). Each line keeps `view`, every part
+// of the product with its ERP count (base); `parts` is what really ships.
 export function computeBom(rows, data, opt = {}) {
   const excl = opt.excludeConsumables !== false;
   const byRule = opt.spareMode !== 'line';
   const spares = byRule ? 0 : Math.max(0, Math.round(opt.spares || 0));
+  const needEdits = opt.needEdits || {};
   const lines = [];
   const parts = new Map();
   const missing = new Set();
@@ -307,12 +311,13 @@ export function computeBom(rows, data, opt = {}) {
         const info = info0(no);
         const n = Math.ceil(q * row.qty - 1e-9);
         // the spares line is all spare; other lines get the per-line spares
-        const need = row.productId === 'extras' ? 0 : n;
+        const base = row.productId === 'extras' ? 0 : n;
+        const need = row.productId === 'extras' ? 0 : editedCount((needEdits[lineKey(row)] || {})[no], n);
         const spare = row.productId === 'extras' ? n : need > 0 && !noSpare(info[0]) ? spares : 0;
-        return { no, name: info[0], spec: info[1], unit: info[2], need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
+        return { no, name: info[0], spec: info[1], unit: info[2], base, need, spare, qty: need + spare, weight: info[4] || 0, fragile: fragile.has(no) };
       })
       .sort(byName);
-    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, parts: lineParts });
+    lines.push({ line: i + 1, row, sets, notes: m.notes, ok: m.ok, unit, amount: unit * row.qty, weight, view: row.productId === 'extras' ? [] : lineParts, parts: lineParts.filter((p) => p.qty > 0) });
   });
   // box letters: products A, B, C...; the spares S
   let k = 0;
@@ -324,26 +329,27 @@ export function computeBom(rows, data, opt = {}) {
     lines.forEach((l) => {
       if (l.row.productId === 'extras' || /^lr_/.test(l.row.productId)) return;
       const drawers = +(parseOpts(l.row.options).drawers || 3);
-      l.parts.forEach((p) => {
+      l.view.forEach((p) => {
         const u = use.get(p.no) || { need: 0, letters: [], drawer: 0 };
         u.need += p.need;
         // a drawer unit's part: what one drawer takes
-        if (p.fragile) u.drawer = Math.max(u.drawer, Math.ceil(p.need / Math.max(1, l.row.qty) / drawers - 1e-9));
-        if (!u.letters.includes(l.letter)) u.letters.push(l.letter);
+        if (p.fragile) u.drawer = Math.max(u.drawer, Math.ceil(p.base / Math.max(1, l.row.qty) / drawers - 1e-9));
+        if (p.need > 0 && !u.letters.includes(l.letter)) u.letters.push(l.letter);
         use.set(p.no, u);
       });
     });
     let spareLine = lines.find((l) => l.row.productId === 'extras');
     if (!spareLine) {
-      spareLine = { line: lines.length + 1, letter: 'S', row: { productId: 'extras', product: '여분 (출고만, 부스에 설치 안 함)', qty: 1, line: ['spares'] }, sets: [], notes: [], ok: true, unit: 0, amount: 0, weight: 0, parts: [] };
+      spareLine = { line: lines.length + 1, letter: 'S', row: { productId: 'extras', product: '여분 (출고만, 부스에 설치 안 함)', qty: 1, line: ['spares'] }, sets: [], notes: [], ok: true, unit: 0, amount: 0, weight: 0, view: [], parts: [] };
       lines.push(spareLine);
     }
     // opt.spareEdits: counts set by hand for this layout, over the rule
     const edits = opt.spareEdits || {};
     use.forEach((u, no) => {
       const info = info0(no);
-      const rule = u.drawer ? u.drawer : ruleSpare(info);
-      const n = Number.isFinite(+edits[no]) && edits[no] !== '' && edits[no] !== null && edits[no] !== undefined ? Math.max(0, Math.round(+edits[no])) : rule;
+      // a part taken off every product needs no spare unless one is typed in
+      const rule = !u.need ? 0 : u.drawer ? u.drawer : ruleSpare(info);
+      const n = editedCount(edits[no], rule);
       spareTable.push({ no, name: info[0], spec: info[1], for: u.letters, rule, qty: n, edited: n !== rule });
       if (!n) return;
       let p = spareLine.parts.find((x) => x.no === no);
@@ -380,7 +386,48 @@ export function computeBom(rows, data, opt = {}) {
     })
     .sort(byName);
   spareTable.sort(byName);
-  return { lines, parts: partList, total, missing: [...missing], spareTable };
+  // for the panel: every part the products use, also the ones set to 0,
+  // with the ERP count next to the count that ships
+  const all = new Map(partList.map((p) => [p.no, { ...p, base: 0 }]));
+  lines.forEach((l) =>
+    l.view.forEach((p) => {
+      const t = all.get(p.no) || { no: p.no, name: p.name, spec: p.spec, unit: p.unit, need: 0, spare: 0, qty: 0, base: 0 };
+      t.base += p.base;
+      all.set(p.no, t);
+    })
+  );
+  const allParts = [...all.values()].sort(byName);
+  return { lines, parts: partList, allParts, total, missing: [...missing], spareTable };
+}
+
+// a count typed in by hand, or the given one when there is none
+function editedCount(v, base) {
+  return v !== '' && v !== null && v !== undefined && Number.isFinite(+v) ? Math.max(0, Math.round(+v)) : base;
+}
+
+// one product line's count of a part; back to the ERP count drops the edit
+export function setNeed(needEdits, key, no, value, base) {
+  const line = { ...(needEdits[key] || {}) };
+  if (value === '' || +value === base) delete line[no];
+  else line[no] = Math.max(0, Math.round(+value));
+  const next = { ...needEdits, [key]: line };
+  if (!Object.keys(line).length) delete next[key];
+  return next;
+}
+
+// a part's count for the whole booth: the first products in drawing order
+// keep theirs until the count is used up, the rest go to 0
+export function setNeedTotal(needEdits, result, no, value) {
+  const users = result.lines.map((l) => ({ key: lineKey(l.row), p: l.view.find((x) => x.no === no) })).filter((u) => u.p);
+  let left = value === '' ? Infinity : Math.max(0, Math.round(+value));
+  let next = needEdits;
+  const over = left - users.reduce((s, u) => s + u.p.base, 0);
+  users.forEach((u, i) => {
+    const n = Math.min(u.p.base, left) + (i === 0 && over > 0 && over < Infinity ? over : 0);
+    left -= Math.min(u.p.base, left);
+    next = setNeed(next, u.key, no, n, u.p.base);
+  });
+  return next;
 }
 
 // ---------------------------------------------------------------- packing

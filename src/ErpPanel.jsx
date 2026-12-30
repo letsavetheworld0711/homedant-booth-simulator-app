@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   loadErpData,
   computeBom,
@@ -12,6 +12,8 @@ import {
   placeWords,
 
   lineKey,
+  setNeed,
+  setNeedTotal,
   download,
   koNote,
   rowName,
@@ -64,6 +66,33 @@ const TABS = [
   ['plan', 'Pallet plan'],
   ['docs', 'Documents'],
 ];
+
+// a count that can be typed over: blank while typing is fine, leaving it
+// blank goes back to the starting count
+function CountInput({ value, base, edited, title, onSet }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  return (
+    <input
+      type="number"
+      min="0"
+      className={`w-14 border rounded px-1 py-0.5 text-right tabular-nums ${edited ? 'border-amber-500 font-semibold bg-amber-50' : ''}`}
+      value={draft}
+      title={title}
+      onFocus={(ev) => ev.target.select()}
+      onChange={(ev) => {
+        setDraft(ev.target.value);
+        if (ev.target.value !== '') onSet(+ev.target.value);
+      }}
+      onBlur={() => {
+        if (draft === '') {
+          setDraft(String(base));
+          onSet('');
+        } else setDraft(String(value));
+      }}
+    />
+  );
+}
 
 function PalletView({ plan, tr }) {
   const W = 300;
@@ -141,7 +170,7 @@ function PalletView({ plan, tr }) {
   );
 }
 
-export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, layoutName, initialTab, tr, lang, onClose }) {
+export default function ErpPanel({ rows: productRows, extras = [], setExtras, spareEdits = {}, setSpareEdits, needEdits = {}, setNeedEdits, layoutName, initialTab, tr, lang, onClose }) {
   // the layout's shelving plus the spares saved with it, as one more line
   const rows = useMemo(() => {
     const x = extrasRow(extras);
@@ -152,6 +181,15 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const [tab, setTab] = useState(initialTab || 'ship');
+  const [shipView, setShipView] = useState('products'); // shipping list: product by product, or all parts
+  // a part's booth-wide spare count over the rule; back to the rule drops it
+  const saveSpare = (no, v, rule) => {
+    const next = { ...spareEdits };
+    if (v === '' || +v === rule) delete next[no];
+    else next[no] = Math.max(0, Math.round(+v));
+    if (setSpareEdits) setSpareEdits(next);
+  };
+  const saveNeed = (next) => setNeedEdits && setNeedEdits(next);
   const [issue, setIssue] = useState({ issueType: 'A/S', center: '해외영업3파트', note: '' });
   const [cipl, setCipl] = useState(null);
   const [pack, setPackState] = useState(() => ({
@@ -169,7 +207,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
   };
   const note = (s) => (lang === 'ko' ? koNote(s) : s);
 
-  const result = useMemo(() => (data ? computeBom(rows, data, { ...pack, spareEdits }) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables, spareEdits]);
+  const result = useMemo(() => (data ? computeBom(rows, data, { ...pack, spareEdits, needEdits }) : null), [data, rows, pack.spares, pack.spareMode, pack.excludeConsumables, spareEdits, needEdits]);
   const items = useMemo(() => (result ? packingItems(result, pack.meas) : []), [result, pack.meas]);
   const plan = useMemo(() => planPallet(items, pack.plan || {}), [items, pack.plan]);
   const totals = packingTotals(items, pack.pallet);
@@ -382,15 +420,113 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                   )}
                   <div>
                     <div className="flex items-end justify-between mb-1">
-                      <div className="text-base font-semibold">
-                        {tr('All parts')} <span className="text-sm font-normal text-gray-500">{result.parts.length}</span>
+                      <div className="inline-flex rounded border border-gray-300 overflow-hidden text-sm">
+                        {[['products', 'By product'], ['parts', 'All parts']].map(([k, label]) => (
+                          <button key={k} onClick={() => setShipView(k)} className={`px-3 py-1.5 ${shipView === k ? 'bg-gray-900 text-white font-semibold' : 'bg-white text-gray-600 hover:text-gray-900'}`}>
+                            {tr(label)}
+                            {k === 'parts' ? ` ${result.parts.length}` : ''}
+                          </button>
+                        ))}
                       </div>
                       <div className="flex gap-2">
+                        {Object.keys(needEdits).length > 0 && (
+                          <button className="border text-sm rounded px-3 py-1.5" onClick={() => window.confirm(tr('Put every product count back to the ERP count?')) && saveNeed({})}>
+                            {tr('Product counts back to ERP')}
+                          </button>
+                        )}
                         {btn('issue', 'Issue request (xlsx)', !result.parts.length)}
                         {btn('check', 'Warehouse checklist (xlsx)', !items.length, false)}
                       </div>
                     </div>
-                    <div className="text-xs text-gray-500 mb-2">{tr('Spare counts follow the rule; change any count here. Changes are saved with the design.')}</div>
+                    <div className="text-xs text-gray-500 mb-2">
+                      {shipView === 'parts'
+                        ? tr('Change any count here. A product count is for the whole booth: the first products (A, B, C...) keep theirs, the rest go to 0. Changes are saved with the design.')
+                        : tr('What each product is made of. Change a count and the lists, boxes and files follow. Changes are saved with the design.')}
+                    </div>
+                    {shipView === 'products' && (
+                      <div className="grid lg:grid-cols-2 gap-3 items-start">
+                        {result.lines.map((l) => {
+                          const spare = l.row.productId === 'extras';
+                          const key = lineKey(l.row);
+                          const list = spare ? l.parts : l.view;
+                          const changed = list.filter((p) => !spare && p.need !== p.base).length;
+                          return (
+                            <div key={key} data-line={l.letter} className={`border rounded ${spare ? 'border-amber-400' : ''}`}>
+                              <div className={`px-3 py-2 border-b text-sm flex items-center gap-2 ${spare ? 'bg-amber-50' : 'bg-gray-50'}`}>
+                                <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1 rounded text-white text-xs font-semibold ${spare ? 'bg-amber-600' : 'bg-gray-900'}`}>{l.letter}</span>
+                                <span className="font-semibold">{spare ? tr('Spares') : rowName(l.row)}</span>
+                                {!spare && (
+                                  <span className="text-gray-500">
+                                    {l.row.width}×{l.row.depth}×{l.row.height} · {l.row.levels}
+                                    {tr('L')}
+                                    {l.row.qty > 1 ? ` × ${l.row.qty}` : ''}
+                                  </span>
+                                )}
+                                <span className="ml-auto text-gray-500 whitespace-nowrap">
+                                  {tr('Total')} <b className="text-gray-900 tabular-nums">{list.reduce((s, p) => s + (spare ? p.spare : p.need), 0)}</b>
+                                </span>
+                                {changed > 0 && (
+                                  <button
+                                    className="border rounded px-2 py-0.5 text-xs bg-white whitespace-nowrap"
+                                    onClick={() => {
+                                      const next = { ...needEdits };
+                                      delete next[key];
+                                      saveNeed(next);
+                                    }}
+                                  >
+                                    {tr('Back to ERP')}
+                                  </button>
+                                )}
+                              </div>
+                              {!list.length && <div className="px-3 py-2 text-sm text-amber-700">{l.notes.map(note).join(' · ')}</div>}
+                              {spare && <div className="px-3 pt-2 text-xs text-gray-500">{tr('Parts with no spare yet are in All parts.')}</div>}
+                              {list.length > 0 && (
+                                <table className="w-full text-sm">
+                                  <tbody>
+                                    {list.map((p) => {
+                                      const t = spare && pack.spareMode !== 'line' ? result.spareTable.find((x) => x.no === p.no) : null;
+                                      return (
+                                      <tr key={p.no} className={`border-t first:border-t-0 ${!spare && !p.need ? 'text-gray-400' : ''}`}>
+                                        <td className="px-3 py-1.5">
+                                          {p.name}
+                                          {spare && p.for && p.for.length > 0 && <span className="text-gray-500"> · {p.for.join(', ')}{tr(' use')}</span>}
+                                        </td>
+                                        <td className="pr-3 text-gray-600">{p.spec}</td>
+                                        <td className="pr-3 text-right whitespace-nowrap">
+                                          {spare ? (
+                                            <>
+                                              {p.fromExtras > 0 && <span className="mr-2 text-xs text-amber-700">+{p.fromExtras} S</span>}
+                                              {t ? (
+                                                <CountInput value={t.qty} base={t.rule} edited={t.edited} title={`${tr('Rule')} ${t.rule}`} onSet={(v) => saveSpare(p.no, v, t.rule)} />
+                                              ) : (
+                                                !p.fromExtras && <span className="tabular-nums">{p.spare}</span>
+                                              )}
+                                            </>
+                                          ) : (
+                                            <>
+                                              {p.need !== p.base && <span className="mr-2 text-xs text-gray-400 line-through">{p.base}</span>}
+                                              <CountInput
+                                                value={p.need}
+                                                base={p.base}
+                                                edited={p.need !== p.base}
+                                                title={`ERP ${p.base}`}
+                                                onSet={(v) => saveNeed(setNeed(needEdits, key, p.no, v, p.base))}
+                                              />
+                                            </>
+                                          )}
+                                        </td>
+                                      </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {shipView === 'parts' && (
                     <table className="w-full text-sm">
                       <thead className="text-gray-500 text-left border-b sticky top-0 bg-white">
                         <tr>
@@ -403,30 +539,38 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                         </tr>
                       </thead>
                       <tbody>
-                        {result.parts.map((p) => {
+                        {result.allParts.map((p) => {
                           const t = (result.spareTable || []).find((x) => x.no === p.no);
                           const fromExtras = p.spare - (t ? t.qty : 0);
                           return (
-                            <tr key={p.no} className={`border-b ${t && t.edited ? 'bg-amber-50' : ''}`}>
+                            <tr key={p.no} className={`border-b ${(t && t.edited) || p.need !== p.base ? 'bg-amber-50' : ''} ${p.qty ? '' : 'text-gray-400'}`}>
                               <td className="py-1.5 pr-3 font-mono text-xs text-gray-700">{p.no}</td>
                               <td className="pr-3">{p.name}</td>
                               <td className="pr-3 text-gray-600">{p.spec}</td>
-                              <td className="pr-3 text-right tabular-nums">{p.need}</td>
+                              <td className="pr-3 text-right whitespace-nowrap">
+                                {p.base > 0 ? (
+                                  <>
+                                    {p.need !== p.base && <span className="mr-2 text-xs text-gray-400 line-through">{p.base}</span>}
+                                    <CountInput
+                                      value={p.need}
+                                      base={p.base}
+                                      edited={p.need !== p.base}
+                                      title={`ERP ${p.base}`}
+                                      onSet={(v) => saveNeed(setNeedTotal(needEdits, result, p.no, v))}
+                                    />
+                                  </>
+                                ) : (
+                                  <span className="tabular-nums">{p.need}</span>
+                                )}
+                              </td>
                               <td className="pr-3 text-right whitespace-nowrap">
                                 {t && pack.spareMode !== 'line' ? (
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    className={`w-14 border rounded px-1 py-0.5 text-right ${t.edited ? 'border-amber-500 font-semibold' : ''}`}
+                                  <CountInput
                                     value={t.qty}
+                                    base={t.rule}
+                                    edited={t.edited}
                                     title={`${tr('Rule')} ${t.rule}`}
-                                    onChange={(ev) => {
-                                      const v = ev.target.value;
-                                      const next = { ...spareEdits };
-                                      if (v === '' || +v === t.rule) delete next[p.no];
-                                      else next[p.no] = Math.max(0, Math.round(+v));
-                                      setSpareEdits && setSpareEdits(next);
-                                    }}
+                                    onSet={(v) => saveSpare(p.no, v, t.rule)}
                                   />
                                 ) : (
                                   <span className="tabular-nums">{p.spare - fromExtras || ''}</span>
@@ -439,6 +583,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                         })}
                       </tbody>
                     </table>
+                    )}
                   </div>
                 </>
               )}
