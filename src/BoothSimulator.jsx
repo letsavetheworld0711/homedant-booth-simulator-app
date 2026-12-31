@@ -1696,6 +1696,7 @@ const KO = {
   "All parts": "전체 부품",
   "By product": "제품별",
   "Demo box": "시연용 박스",
+  "Demo boxes are counted apart, in T1, T2.": "시연용 박스는 여기 합계에 안 들어가고 T1, T2 칸에 따로 있어요.",
   "Box | name, then its parts: item no. | name | spec | count": "박스 | 이름, 그 아래에 품번 | 품명 | 규격 | 수량",
   "Paste its ERP BOM": "ERP BOM 붙여넣기",
   "Item no. | name | spec | count, one part per line": "품번 | 품명 | 규격 | 수량, 한 줄에 부품 하나",

@@ -484,10 +484,12 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                     <div>
                       <div className="text-base font-semibold mb-2">{tr('Also taking')}</div>
                       <div className="flex flex-wrap gap-3">
-                        {extras.filter((e) => +e.qty > 0).map((e) => (
+                        {extras.filter((e) => +e.qty > 0).map((e, _, on) => (
                           <div key={e.id} className="border border-dashed border-amber-400 bg-amber-50/50 rounded px-3 py-2 text-sm min-w-60">
                             <div className="font-medium">
-                              <span className="inline-flex items-center justify-center w-6 h-6 mr-2 rounded bg-amber-600 text-white text-xs font-semibold">S</span>
+                              <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1 mr-2 rounded text-white text-xs font-semibold ${e.kind === 'box' ? 'bg-gray-900' : 'bg-amber-600'}`}>
+                                {e.kind === 'box' ? `T${on.filter((x) => x.kind === 'box').indexOf(e) + 1}` : 'S'}
+                              </span>
                               {extraLabel(e)} × {e.qty}
                             </div>
                             <div className="mt-1 text-xs text-gray-600 pl-8">{extraParts(e).map(([n, q]) => `${n} ${q * e.qty}`).join(' · ')}</div>
@@ -573,7 +575,7 @@ export default function ErpPanel({ rows: productRows, extras = [], setExtras, sp
                                   </button>
                                 </div>
                               )}
-                              {spare && <div className="px-3 pt-2 text-xs text-gray-500">{l.notes.filter((n) => /^spares: /.test(n)).map(note).join(' ')} {tr('Parts with no spare yet are in All parts.')}</div>}
+                              {spare && <div className="px-3 pt-2 text-xs text-gray-500">{l.notes.filter((n) => /^spares: /.test(n)).map(note).join(' ')} {tr('Parts with no spare yet are in All parts.')}{boxRows(extras).length > 0 && ` ${tr('Demo boxes are counted apart, in T1, T2.')}`}</div>}
                               {list.length > 0 && (
                                 <table className="w-full text-sm">
                                   <tbody>
